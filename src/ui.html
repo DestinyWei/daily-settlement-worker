@@ -9,7 +9,26 @@ label{display:block;font-weight:590;font-size:14px}.grid{display:grid;grid-templ
 #config{max-width:730px;margin:24px auto}#bar{display:flex;gap:14px;margin:0 0 24px}#bar>div{flex:1;color:#657a71;border-top:3px solid #d3ded7;padding-top:11px;font-size:14px;font-weight:600}#bar .active{color:#00664f;border-color:#008569}#bar b{font-size:13px;display:inline-grid;place-items:center;min-width:24px;height:24px;border-radius:50%;background:#e4ebe7;margin-right:4px}#bar .active b{color:white;background:#00664f}#config section{padding:30px}#config h1{font-size:26px}#config .grid{margin-top:22px}.end{margin-top:24px;border-top:1px solid #e2e9e6;padding-top:20px}#checkResult:empty{display:none}#config summary{font-size:14px;color:#126650}#config .warn{margin-top:24px}section[hidden]{display:none}
 @media(max-width:590px){#bar{gap:5px}#bar>div{font-size:12px}#bar b{display:none}#config section{padding:19px}#config .end button{flex:1}}
 .mailHelp{font-size:14px;line-height:1.7;margin:12px 0 0}.mailHelp a{color:#006950;font-weight:600}.mailHelp details{margin:10px 0 0;border-top:1px solid #cdd9d2;padding:9px 0 0}.mailHelp p{margin:8px 0 0}#mail{margin-top:18px}#mail[hidden],#tg[hidden]{display:none}
-#gmail[hidden]{display:none}#gmail .grid{margin-bottom:14px}#gmail details{margin:14px 0 0}#gmail summary{font-weight:550;font-size:14px}#gmail details label{margin-top:10px}#gmail .mailHelp{font-size:14px;padding:14px 16px}#gmail .mailHelp small{display:block;margin-top:6px}#gmail .mailHelp a{display:inline-block}
+#gmail[hidden],#gError:empty,#gCodeError:empty{display:none}
+#gError,#gCodeError{font-size:14px;color:#a0351c;padding:10px 0;font-weight:600}
+.gStep{display:grid;grid-template-columns:26px minmax(0,1fr);gap:12px;margin-top:21px}
+.gStep>b{background:#e0f2eb;border-radius:50%;display:grid;place-items:center;color:#00664f;font-size:13px;height:26px}
+.gStep h3{font-size:16px;margin:0 0 7px}.gStep p,#gCheck details p{font-size:14px;margin:5px 0}
+.gStep details{margin:7px 0 0}.gStep summary{font-weight:500}.gStep details[open] summary{margin-bottom:8px}
+.gStep a{font-weight:600;text-underline-offset:3px}
+.gGuide{display:flex;align-items:center;gap:16px;font-size:14px;background:#f0f7f3;padding:14px;border-radius:10px;margin:10px 0}
+.gGuide a{display:inline-block;white-space:nowrap;background:white;border:1px solid #adcec2;border-radius:8px;padding:9px 13px;text-decoration:none}
+.gPassword{position:relative}.gPassword input{padding-right:75px}
+#passCount{position:absolute;right:12px;top:50%;transform:translateY(-50%);font-size:13px;color:#586c67;font-variant-numeric:tabular-nums}
+#passCount.valid{color:#00684f;font-weight:bold}#passCount.bad{color:#a0351c}
+.gTarget{font-size:14px;margin:18px 0 0;border-top:1px solid #dfebe4;padding-top:15px;overflow-wrap:anywhere;color:#3e5a50}
+#gCheck{max-width:540px;margin:5vh auto;overflow-wrap:anywhere;padding:32px}
+#gCheck h1{font-size:26px}#gConfirm{margin-top:20px}#gConfirm button{display:block;width:100%;margin-top:14px}
+#gConfirm input{font-size:18px;letter-spacing:.15em}#gConfirm input::placeholder{font-size:14px;letter-spacing:0}
+.gOptions{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:14px 0 20px}
+#gCheck summary{font-size:14px}.gExit{margin-top:20px;padding-top:17px;border-top:1px solid #dfebe4}
+.gExit button.alt{border:0;padding:0}
+@media(max-width:590px){.gStep{gap:8px;grid-template-columns:22px minmax(0,1fr)}.gStep>b{height:22px}.gGuide{flex-wrap:wrap;gap:10px}.gStep p{font-size:13px}#gCheck{padding:20px;margin-top:0}.gPassword input::placeholder{font-size:12px}.gPassword input{padding-right:63px}#passCount{right:8px}}
 </style>
 <header><div class="brand"><div class="logo">↻</div>Daily Settlement</div><nav id="nav"></nav></header><main></main><footer></footer><div id="toast" role="status"></div>
 <script>
@@ -21,7 +40,7 @@ async function api(name,body={}){
  const r=await fetch('/api/'+name,{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify(body)});
  const j=await r.json();if(r.status===401&&name!=='login'){key='';data=null;edit=false;render();throw Error(t('登录已过期，请重新登录','Session expired. Please sign in again.'))}if(!r.ok)throw Error(j.error||r.status);return j;
 }
-async function load(){data=await api('state');edit=false;render()}
+async function load(){data=await api('state');if(data.gmailCheck)data.gmailCheck.retryAt=Date.now()+Math.max(0,data.gmailCheck.retryAt-data.now);edit=false;render()}
 function field(id,title,value='',type='text',hint='',optional=false){
  return '<label>'+title+'<input autocomplete="off" name="'+id+'" type="'+type+'" value="'+esc(value)+'" placeholder="'+esc(hint)+'" '+(optional?'':'required')+'></label>';
 }
@@ -31,15 +50,82 @@ function select(id,title,opts,v){
 const channels=()=>[['later',t('稍后设置 · 仅试算','Decide later · preview only')],['gmail',t('Gmail 直接发送 · 无需域名','Send with Gmail · no domain needed')],['mail',t('Cloudflare 邮件 · 需发件域名','Cloudflare Email · domain required')],['tg',t('仅 Telegram','Telegram only')],['both',t('Cloudflare 邮件链接 + Telegram 领取码','Cloudflare email link + Telegram code')]];
 const cfLink=(path,title)=>'<a target="_blank" rel="noopener noreferrer" href="https://dash.cloudflare.com/?to=/:account/email-service/'+path+'">'+title+' ↗</a>';
 function gmailForm(c){
- const active=c.channel==='gmail';
- const separate=active&&c.to!==c.gmail;
+ const active=c.channel==='gmail',separate=active&&c.to!==c.gmail;
  const link=(path,title)=>'<a href="https://myaccount.google.com/'+path+'" target="_blank" rel="noopener noreferrer">'+title+' ↗</a>';
- return '<div id="gmail"><div class="grid">'+field('gmail',t('Gmail 发件账号','Gmail account'),c.gmail,'email','name@gmail.com')+
- '<label>'+t('Google 应用专用密码','Google app password')+'<input type="password" autocomplete="new-password" name="gmailPassword" placeholder="'+(active?t('留空沿用，同一账号有效','Blank keeps it for the same account'):t('粘贴 16 位应用专用密码','Paste the 16-character app password'))+'" '+(active?'':'required')+'></label></div>'+
- '<div class="box mailHelp">'+t('首次使用，请先','First, ')+link('signinoptions/two-step-verification',t('开启两步验证','enable 2-Step Verification'))+t('，再',' then ')+link('apppasswords',t('生成应用专用密码','create an app password'))+t('。','.')+
- '<small>'+t('不要填写 Google 登录密码。建议使用专用邮箱。应用专用密码将加密保存在你自己的 Worker 数据库中。','Use a dedicated mailbox if possible. Never enter your Google login password. Your app password is encrypted in your Worker database.')+'</small></div>'+
- '<details '+(separate?'open':'')+'><summary>'+t('默认发给自己 · 更换收件邮箱','Send to myself by default · Change recipient')+'</summary>'+
- field('gmailTo',t('其他收件邮箱（选填）','Different recipient (optional)'),separate?c.to:'','email',t('留空发给自己','Leave blank to send to yourself'),true)+'</details></div>';
+ const step=(n,label,body)=>'<div class="gStep"><b aria-hidden="true">'+n+'</b><div><h3>'+label+'</h3>'+body+'</div></div>';
+ return '<div id="gmail">'+
+ step(1,t('填写你的 Gmail 地址','Enter your Gmail address'),
+ '<input aria-label="'+t('Gmail 地址','Gmail address')+'" type="email" name="gmail" value="'+esc(c.gmail)+'" placeholder="name@gmail.com" autocomplete="email" autocapitalize="none" spellcheck="false" required>'+
+ '<details id="otherRecipient" '+(separate?'open':'')+'><summary>'+t('默认发给自己，点此更换收件人','Send to myself by default · Change recipient')+'</summary>'+
+ field('gmailTo',t('其他收件邮箱（选填）','Different recipient (optional)'),separate?c.to:'','email',t('留空发给自己','Leave blank to send to yourself'),true)+'</details>')+
+ step(2,t('在 Google 生成专用密码','Create an app password in Google'),
+ '<p>'+t('在新页面确认选中了上面的账号。首次使用请先','In the new tab, choose the same account. First, ')+link('signinoptions/two-step-verification',t('开启两步验证','enable 2-Step Verification'))+t('，已开启可跳过。',' if needed.')+'</p>'+
+ '<div class="gGuide"><div>'+t('应用名称填 <b lang="en">Daily Settlement</b>，点击「创建」。复制显示的 16 位密码，再回到本页。','Name the app <b>Daily Settlement</b>, select Create, copy the 16-character password and come back here.')+'</div>'+link('apppasswords',t('去 Google 生成密码','Create app password'))+'</div>'+
+ '<details><summary>'+t('找不到「应用专用密码」？','Can’t find App passwords?')+'</summary><p>'+t('先确认已开启两步验证。部分公司、学校或启用高级保护的账号不支持。可以换个人 Gmail，或在上方选择「稍后设置」先试算。','Check that 2-Step Verification is on. Some work, school and Advanced Protection accounts cannot use app passwords. Try a personal Gmail account or choose Decide later above.')+' <a href="https://support.google.com/mail/answer/185833" target="_blank" rel="noopener noreferrer">'+t('查看 Google 帮助','Google Help')+' ↗</a></p></details>')+
+ step(3,t('粘贴 16 位应用专用密码','Paste the 16-character app password'),
+ '<div class="gPassword"><input aria-label="'+t('应用专用密码','App password')+'" aria-describedby="passHint passCount" name="gmailPassword" type="password" autocomplete="new-password" autocapitalize="none" spellcheck="false" placeholder="'+(active?t('同一账号可留空，沿用已保存的密码','Leave blank to reuse for this account'):t('可直接粘贴，空格会自动去掉','Paste here. Spaces are removed.'))+'"><span id="passCount"></span></div>'+
+ '<p id="passHint">'+t('请勿填写 Google 登录密码。专用密码会加密保存在你自己的结算助手中。','Never enter your Google login password. Your assistant encrypts the app password before saving it.')+'</p>')+
+ '<div id="gError" role="alert"></div><div class="gTarget" id="gTarget"></div></div>';
+}
+function updateGmail(){
+ const f=$('#config'),g=f.elements.gmail,p=f.elements.gmailPassword,dest=f.elements.gmailTo;
+ const current=data.settings,keep=current?.channel==='gmail'&&current.gmail===g.value.trim().toLowerCase();
+ p.value=p.value.replace(/\s/g,'');
+ const counter=$('#passCount');
+ counter.textContent=!p.value&&keep?t('已保存','Saved'):p.value.length+' / 16';
+ counter.className=(!p.value&&keep)||/^[A-Za-z0-9]{16}$/.test(p.value)?'valid':p.value.length>16?'bad':'';
+ if(current?.channel==='gmail')p.placeholder=keep?t('留空即可沿用已保存的密码','Leave blank to reuse the saved password'):t('换账号后请粘贴新密码','Use a new password for this account');
+ if(current?.channel==='gmail'){
+  $('#passHint').textContent=keep&&!p.value?t('同一邮箱可跳过第 2、3 步。如果 Google 拒绝登录，请重新生成并粘贴专用密码。','Skip steps 2 and 3 to reuse the saved password. If Google rejected sign-in, create and paste a new app password.'):t('请勿填写 Google 登录密码。专用密码会加密保存。','Never enter your Google login password. Your app password is stored encrypted.');
+ }
+ const to=dest.value.trim()||g.value.trim();
+ $('#gTarget').textContent=to?t('验证码将发送至 ','Send a code to ')+to+t('。仅保存试算设置，不会出款。','. Preview only. No funds move.'):t('保存后将发送一封验证邮件，不会出款。','Saving sends one verification email. No funds move.');
+ $('#gError').textContent='';
+}
+function checkGmail(f){
+ updateGmail();
+ const {gmail:g,gmailPassword:p,gmailTo:to}=f.elements;
+ const fail=(field,reason)=>{field.focus();$('#gError').textContent=reason;return false};
+ const valid=x=>typeof x==='string'&&x.length<=254&&/^[A-Za-z0-9_+%-]+(?:\.[A-Za-z0-9_+%-]+)*@(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[A-Za-z]{2,63}$/.test(x)&&x.split('@')[0].length<=64;
+ if(!g.validity.valid||!valid(g.value.trim()))return fail(g,t('请填写完整的 Gmail 地址，例如 name@gmail.com。','Enter your full Gmail address, such as name@gmail.com.'));
+ if(to.value&&(!to.validity.valid||!valid(to.value.trim()))){$('#otherRecipient').open=true;return fail(to,t('请检查收件邮箱，或清空后发给自己。','Check the recipient address or clear it to send to yourself.'))}
+ const keep=data.settings?.channel==='gmail'&&data.settings.gmail===g.value.trim().toLowerCase();
+ if((!keep||p.value)&&!/^[a-zA-Z0-9]{16}$/.test(p.value))return fail(p,t('请复制 Google 生成的完整 16 位应用专用密码。','Copy all 16 characters of the Google app password.'));
+ return true;
+}
+let gmailPanel=false,gmailMessage='',gmailTimer;
+function gmailCheckView(){
+ const c=data.settings,codeSent=data.gmailCheck?.pending;
+ const retry=gmailMessage||'';
+ const status=retry==='wait'?t('本次未发送。请等倒计时结束后再点发送。','No new email was sent. Wait for the countdown, then send again.'):retry?(errors[retry]?t(...errors[retry]):t('发送状态未确认。请检查收件箱，再尝试重新发送。','Check your inbox before trying to resend.')):'';
+ const title=codeSent?t('查收 8 位验证码','Check your email for a code'):t('验证收件邮箱','Verify your email');
+ return '<section id="gCheck"><span class="tag">'+t('设置已保存 · 仅试算','Saved · Preview only')+'</span><h1>'+title+'</h1><p>'+t('收件邮箱','Recipient')+' <strong>'+esc(c.to)+'</strong></p>'+
+ (status?'<div class="warn" role="alert">'+esc(status)+'</div>':'')+
+ (codeSent?'<p>'+t('打开主题含「Gmail verification」的最新邮件，输入其中的 8 位验证码。验证码 10 分钟内有效。','Open the newest email with “Gmail verification” in the subject. Enter its 8-character code within 10 minutes.')+'</p><form id="gConfirm"><label>'+t('邮件验证码','Email verification code')+'<input name="code" autocomplete="one-time-code" spellcheck="false" placeholder="'+t('输入邮件中的 8 位字符','Enter the 8 characters')+'" required></label><div role="alert" id="gCodeError"></div><button>'+t('验证并完成设置','Verify and finish')+'</button></form>':
+ '<p>'+t('检查邮箱和应用专用密码。如需更正，请点击下方的「修改 Gmail 设置」。','Check the address and app password. To correct them, select Edit Gmail settings below.')+'</p>')+
+ '<div class="gOptions">'+btn('gmailSend',codeSent?t('重新发送','Resend code'):t('发送验证码','Send code'),!codeSent)+btn('gmailEdit',t('修改 Gmail 设置','Edit Gmail settings'))+'</div>'+
+ '<details><summary>'+t('没收到验证邮件？','No email yet?')+'</summary><p>'+t('检查上面的收件地址和垃圾邮件。发给自己时也可查看「所有邮件」。重新发送后请使用最新验证码。','Check the address and Spam. If sending to yourself, check All Mail, too. After resending, use the newest code.')+'</p></details>'+
+ '<div class="gExit">'+btn('refresh',t('稍后验证，先看试算','Verify later · Open preview'))+'</div></section>';
+}
+function gmailCountdown(){
+ clearInterval(gmailTimer);
+ const b=$('[data-action=gmailSend]');if(!b)return;
+ const label=b.dataset.label||(b.dataset.label=b.textContent);
+ function tick(){
+  const seconds=Math.max(0,Math.ceil(((data?.gmailCheck?.retryAt||0)-Date.now())/1000));
+  if(!b.isConnected||!seconds){clearInterval(gmailTimer);b.disabled=false;b.textContent=label;return}
+  b.disabled=true;b.textContent=label+' ('+seconds+'s)';
+ }
+ gmailTimer=setInterval(tick,1000);tick();
+}
+async function showGmailCheck(send=null){
+ gmailPanel=true;gmailMessage='';
+ if(send){
+  try{await api('test',send)}
+  catch(err){if(!key)throw err;gmailMessage=err.message}
+ }
+ await load();
+ window.scrollTo(0,0);$('#gConfirm input')?.focus({preventScroll:true});
 }
 function mailHelp(){
  const destination=cfLink('routing/destination-addresses',t('验证收件邮箱','Verify email address'));
@@ -62,27 +148,31 @@ function form(){
  gmailForm(c)+'<div id="tg"><p class="box">'+t('通过 @BotFather 创建专用机器人，先给它私发 /start。输入机器人令牌，点击下方按钮匹配私聊，核对收到测试码的账号。','Create a dedicated bot with @BotFather. Send it /start privately, enter its token, then detect your chat and confirm delivery.')+'</p><div class="grid">'+sec('bot','Telegram Bot Token')+field('chat','Private Chat ID',c.chat,'text','',true)+'</div>'+btn('detect',t('识别私聊 ID','Detect private chat'))+'</div>'+
  '<div id="mail">'+field('to',t('收件邮箱','Recipient email'),c.to,'email','name@gmail.com')+mailHelp()+'</div><p class="warn">'+t('单渠道只发送领取码。请收藏此管理页，用设备绑定登录打开链接。双渠道会将链接和领取码分开发送。','With one channel, only the code is sent. Bookmark this page and sign in for the link. With two channels the link and code are sent separately.')+'</p><div class="line"><button>'+t('保存并试算','Save in preview mode')+'</button>'+(edit?btn('refresh',t('取消','Cancel')):'')+'</div></section></form>';
 }
-function channel(){const v=$('[name=channel]').value;$('#gmail').hidden=v!=='gmail';if(v!=='gmail')$('[name=gmailPassword]').value='';$('#tg').hidden=!['both','tg'].includes(v);$('#mail').hidden=!['both','mail'].includes(v);for(const n of ['gmail','tg','mail'])$('#'+n).querySelectorAll('input').forEach(i=>i.disabled=$('#'+n).hidden)}
+function channel(){const v=$('[name=channel]').value;$('#gmail').hidden=v!=='gmail';if(v!=='gmail')$('[name=gmailPassword]').value='';else updateGmail();$('#tg').hidden=!['both','tg'].includes(v);$('#mail').hidden=!['both','mail'].includes(v);for(const n of ['gmail','tg','mail'])$('#'+n).querySelectorAll('input').forEach(i=>i.disabled=$('#'+n).hidden)}
 function wizard(){
  const form=$('#config'),[store,apiPanel,notice]=form.querySelectorAll('section');
  form.prepend(apiPanel);
  const pages=[apiPanel,store,notice];
- const info=$('#config .warn');
+ const info=$('#config .warn'),submit=notice.querySelector('button:not([type])');
+ $('#gmail').addEventListener('input',updateGmail);
  const draw=()=>{
    const labels=[t('连接店铺','Connect'),t('日结规则','Schedule'),t('接收通知','Delivery')];
    const bar=$('#bar');
    bar.innerHTML=labels.map((v,i)=>'<div class="'+(i<=step?'active':'')+'"><b>'+ (i<step?'✓':i+1)+'</b> '+v+'</div>').join('');
    pages.forEach((page,i)=>page.hidden=i!==step);
+   const google=$('[name=channel]').value==='gmail';
+   submit.textContent=google?t('保存并发送验证码','Save & send code'):t('保存并试算','Save in preview mode');
+   info.hidden=google;
    if(step===2&&$('[name=channel]').value==='later'){
     info.textContent=t('先在网页核对日结金额。启用真实出款前需要添加并验证一个通知渠道。','Review daily totals in the dashboard. Add and verify delivery before live payouts.');
-   }else if(['gmail','mail'].includes($('[name=channel]').value)){
+   }else if($('[name=channel]').value==='mail'){
     info.textContent=t('保存后点击「发送测试码」完成验证。结算时邮件会发送领取码，领取链接请在助手中打开。','After saving, send a test code to verify your address. For settlements, get the claim code by email and open the link in this dashboard.');
    }else info.textContent=t('单渠道仅发送领取码，请登录本页打开链接。若启用双渠道，邮件发链接，Telegram 发领取码。','One channel sends the code only. Sign in here to open the link. With two, the email carries the link and Telegram carries the code.');
  };
  form.insertAdjacentHTML('afterbegin','<div id="bar"></div>');
  apiPanel.insertAdjacentHTML('beforeend','<div class="line end">'+(edit?btn('refresh',t('取消','Cancel')):'<small>'+t('只在你自己的 Worker 中填写密钥','Only enter keys on your own Worker')+'</small>')+btn('next',t('验证并继续 →','Verify & continue →'),true)+'</div>');
  store.insertAdjacentHTML('beforeend','<div class="line end">'+btn('back',t('上一步','Back'))+btn('next',t('下一步 →','Continue →'),true)+'</div>');
- notice.querySelector('.line').insertAdjacentHTML('afterbegin',btn('back',t('上一步','Back')));
+ submit.parentElement.insertAdjacentHTML('afterbegin',btn('back',t('上一步','Back')));
  form.querySelector('[name=channel]').addEventListener('change',draw);
  form.noValidate=true;
  form.onsubmit=ev=>{if(step!==2){ev.preventDefault();ev.stopPropagation();pages[step].querySelector('[data-action=next]').click()}};
@@ -108,11 +198,11 @@ function dashboard(){
  (!live?checks(d):'')+
  (d.gaps.length?'<p class="warn">'+t('未自动处理，请人工对账 ','Missed days, reconcile manually ')+d.gaps.join(', ')+'</p>':'')+
  (d.pending.length?'<section><h2>'+t('待领取','Ready to claim')+'</h2>'+d.pending.map(b=>'<div class="line item"><b>'+b.day+' · '+b.amount+' '+c.coin+'</b><nav>'+btn('resend:'+b.day,t('重发提醒','Resend'))+btn('open:'+b.day,t('打开领取页','Open claim'),true)+'</nav></div>').join('')+'</section>':'')+
- '<section><div class="line"><h2>'+t('连接检查','Connection checks')+'</h2>'+(live?btn('pause',t('暂停自动出款','Pause payouts')):btn('edit',t('修改配置','Edit setup')))+'</div><div class="item"><b>'+t('定时任务','Scheduler')+'</b> · '+stamp(d.tick)+'</div><div class="item">'+(c.store?t('已绑定出款店铺','Payout store linked')+' · '+esc(c.store):t('首次收到并核对出款回调后，系统会自动绑定店铺。试算无需绑定。','Your first verified payout callback links the store automatically. Preview works without it.'))+'</div><div class="item"><div class="line"><b>'+channels().find(q=>q[0]===c.channel)[1]+(d.verified?' ✓':'')+'</b>'+(c.channel==='later'?btn('delivery',t('设置通知','Add delivery')):btn('test',t('发送测试码','Send test code')))+'</div>'+
+ '<section><div class="line"><h2>'+t('连接检查','Connection checks')+'</h2>'+(live?btn('pause',t('暂停自动出款','Pause payouts')):btn('edit',t('修改配置','Edit setup')))+'</div><div class="item"><b>'+t('定时任务','Scheduler')+'</b> · '+stamp(d.tick)+'</div><div class="item">'+(c.store?t('已绑定出款店铺','Payout store linked')+' · '+esc(c.store):t('首次收到并核对出款回调后，系统会自动绑定店铺。试算无需绑定。','Your first verified payout callback links the store automatically. Preview works without it.'))+'</div><div class="item"><div class="line"><b>'+channels().find(q=>q[0]===c.channel)[1]+(d.verified?' ✓':'')+'</b>'+(c.channel==='later'?btn('delivery',t('设置通知','Add delivery')):c.channel==='gmail'&&!d.verified&&!live?btn('gmailContinue',t('继续验证 Gmail','Finish Gmail setup'),true):btn('test',t('发送测试码','Send test code')))+'</div>'+
  (c.channel==='gmail'?'<small>'+t('收件邮箱 ','Recipient ')+esc(c.to)+'</small>':'')+
  (['mail','both'].includes(c.channel)?'<small>'+esc(c.to)+'</small>'+(!d.verified?mailHelp():''):'')+
  (live&&!d.verified?'<p class="warn">'+t('通知渠道已变更。自动创建已阻止，请先暂停出款并重新验证通知。','Delivery changed. New payouts are blocked. Pause payouts and verify delivery again.')+'</p>':'')+
- (!d.verified&&c.channel!=='later'?'<form id="verify"><div class="grid">'+field('code',c.channel==='both'?t('依次拼接邮件和 Telegram 测试码','Email code followed by Telegram code'):t('10 分钟内输入测试码','Test code · valid 10 min'))+'<div style="align-self:end"><button>'+t('验证通知','Verify delivery')+'</button></div></div></form>':'')+'</div><details '+(d.events.length?'':'open')+'><summary>'+t('回调地址 · 最近入账','Webhook addresses · recent receipts')+'</summary><p>'+t('在 AllScale 配置以下两个不同的回调。商户已有收款回调时请先确认可以并行接收，切勿覆盖。','Register both URLs in AllScale. Do not overwrite an existing checkout integration.')+'</p>Checkout webhook'+cb('checkout')+'Claim Link webhook'+cb('claim')+btn('handoff',t('复制给 AllScale 的配置说明','Copy setup request for AllScale'))+d.events.map(a=>'<div class="item line"><small>'+stamp(a.at)+'</small><b>'+esc(a.issue||a.amount+' '+c.coin)+'</b></div>').join('')+'</details></section>'+
+ (!d.verified&&!['later','gmail'].includes(c.channel)?'<form id="verify"><div class="grid">'+field('code',c.channel==='both'?t('依次拼接邮件和 Telegram 测试码','Email code followed by Telegram code'):t('10 分钟内输入测试码','Test code · valid 10 min'))+'<div style="align-self:end"><button>'+t('验证通知','Verify delivery')+'</button></div></div></form>':'')+'</div><details '+(d.events.length?'':'open')+'><summary>'+t('回调地址 · 最近入账','Webhook addresses · recent receipts')+'</summary><p>'+t('在 AllScale 配置以下两个不同的回调。商户已有收款回调时请先确认可以并行接收，切勿覆盖。','Register both URLs in AllScale. Do not overwrite an existing checkout integration.')+'</p>Checkout webhook'+cb('checkout')+'Claim Link webhook'+cb('claim')+btn('handoff',t('复制给 AllScale 的配置说明','Copy setup request for AllScale'))+d.events.map(a=>'<div class="item line"><small>'+stamp(a.at)+'</small><b>'+esc(a.issue||a.amount+' '+c.coin)+'</b></div>').join('')+'</details></section>'+
  '<section><h2>'+t('近 31 个批次','Last 31 batches')+'</h2>'+(d.rows.map(b=>'<div class="item"><div class="line"><small>'+b.day+'</small><b>'+(b.detail==='volume'?'—':b.amount)+' '+c.coin+' · '+(b.qty>500?'500+':b.qty)+'</b><span>'+state[b.status]+'</span>'+btn('ledger:'+b.day,t('对账 CSV','CSV'))+'</div><small>'+esc(issue(b.detail)||b.tx)+'</small>'+(b.notice<0?'<p class="warn">'+t('通知失败 ','Notification failed ')+btn('resend:'+b.day,t('重发','Retry'))+'</p>':'')+'</div>').join('')||'<p>'+t('首次日结后将在这里显示试算结果。','The first daily run will appear here.')+'</p>')+'</section>'+
  (!live?'<section><details><summary>'+t('启用正式出款','Enable live payouts')+'</summary><p class="warn">'+t('仅在通知验证成功、定时任务正常且收到真实有效入账回调后启用。请先核对试算金额、生产权限、手续费、授权及收款地址规则。创建链接即划出资金，收款地址不锁定。','Requires verified notifications, a recent scheduler run and a valid receipt. Check totals, production access, fees and authorization. Creating a link moves funds. The recipient wallet is not locked.')+'</p><form id="arm">'+field('max',t('每日本金上限','Daily principal cap')+' ('+c.coin+')',c.max||d.capCeiling,'text',t('大于 0，最多 10,000','Above 0, up to 10,000'))+'<p><small>'+t('本地上限最高 10,000，可调低。超限时整批暂停。请另行核实 AllScale 的授权额度。','You can lower the local maximum of 10,000. Higher totals are held in full. Check your AllScale limits separately.')+'</small></p><label><input id="ack" type="checkbox" required>'+t('商户已同意人工填址，已核实出款权限、费率和上述上限。','The merchant accepts manual wallet entry. Permissions, fees and the daily cap above are verified.')+'</label><br>'+field('confirm',t('从明天的入账开始。键入','Start with tomorrow’s receipts. Type')+' ENABLE LIVE PAYOUTS')+'<br><button>'+t('启用真实资金操作','Enable live funds movement')+'</button></form></details></section>':'');
 }
@@ -156,20 +246,22 @@ async function deviceAction(a){
  const opts=await api('challenge');
  const c=await navigator.credentials.get({publicKey:{challenge:asBytes(opts.challenge),rpId:location.hostname,allowCredentials:[{id:asBytes(opts.id),type:'public-key'}],userVerification:'required',timeout:110000}});
  const j=await api('login',{nonce:opts.nonce,expires:opts.expires,credential:jsonCred(c)});
- key=j.token;step=0;touch();await load();
+ key=j.token;step=0;gmailPanel=false;touch();await load();
 }
 
 function render(){
  document.documentElement.lang=zh?'zh-CN':'en';
  $('#nav').innerHTML=btn('lang',t('English','中文'))+(data?btn('logout',t('退出','Sign out')):'');
  $('footer').textContent=t('仅限授权操作人使用。暂停只阻止后续创建，无法撤回在途资金。','For authorized operators only. Pausing stops future creation. It cannot recall funds already in flight.');
- $('main').innerHTML=!data?loginView():edit||data.setup?form():dashboard();
+ if(!data||data.settings?.channel!=='gmail'||data.verified||data.start||edit)gmailPanel=false;
+ $('main').innerHTML=!data?loginView():edit||data.setup?form():gmailPanel?gmailCheckView():dashboard();
+ if(gmailPanel)gmailCountdown();else clearInterval(gmailTimer);
  if($('#config')){$('[name=channel]').onchange=channel;channel();drawStep=wizard()}
 }
-const errors={gmail_password:['请填写 Google 生成的 16 位应用专用密码，换账号后需重新填写','Use a 16-character Google app password. Changing accounts requires a new password.'],gmail_auth:['Google 拒绝登录，请核对 Gmail 地址和应用专用密码','Google rejected the sign-in. Check your Gmail address and app password.'],gmail_busy:['Gmail 暂时限制发送，请稍后重试','Gmail temporarily limited sending. Try again later.'],gmail_failed:['Gmail 发送未确认，请检查收件箱、账号权限和网络','Gmail did not confirm sending. Check your inbox, account access and connectivity.'],pause_first:['请先暂停自动出款','Pause payouts first.'],email:['请填写一个有效的收件邮箱','Enter one valid email address.'],mail_binding:['请管理员添加 Cloudflare EMAIL 发信绑定','Ask the operator to add the Cloudflare EMAIL binding.'],mail_sender:['发件域名未就绪，请检查 Cloudflare Email Sending 和 MAIL_FROM','Check the sending domain and MAIL_FROM in Cloudflare.'],mail_recipient:['请先在 Cloudflare 验证收件邮箱，并检查地址限制','Verify the destination address in Cloudflare and check any recipient restrictions.'],name:['显示名称不能超过 50 个字符','Use up to 50 characters for the display name.'],binding:['请先在 Cloudflare 绑定自己的通行密钥','Approve your device in Cloudflare first'],noSupport:['请使用支持通行密钥的浏览器并通过 HTTPS 打开','Use a passkey-capable browser over HTTPS'],passkey:['验证未完成，请重试','Verification did not finish. Please retry.'],keys:['请检查 API Key 与 Secret 是否成对填写','Enter both the API Key and Secret.'],limit:['请输入大于 0、不超过 10000 的本金上限','Enter a cap above 0 and up to 10000.'],amount:['请输入普通十进制金额','Use decimal amounts.'],keys_locked:['请保留原店铺密钥标识，更换前须迁移账本','API key IDs locked. Migrate the ledger to change stores.'],access:['通行密钥验证失败，请重试','Passkey check failed. Retry'],service:['服务异常，请检查 D1 和设备绑定','Check D1 and the device binding'],preflight:['需要验证通知、定时心跳、有效入账及启用确认词','Check verification, scheduler, receipt and confirmation phrase'],pending:['有在途或待领批次，请先核账','Resolve pending batches first'],ledger_locked:['店铺、链、币种、时差已锁定','Ledger identity is locked'],delivery:['发送失败，请检查渠道权限和地址','Delivery failed. Check provider and recipient.'],code:['测试码无效或过期','Invalid or expired test code'],wait:['请稍后重试','Please retry later'],chat:['请重新私发 /start 并检查机器人令牌','Send /start privately again and check the bot token.']};
+const errors={stale:['配置已在其他页面更改，请刷新后再试。','Settings changed elsewhere. Refresh and try again.'],gmail_password:['请填写 Google 生成的 16 位应用专用密码，换账号后需重新填写','Use a 16-character Google app password. Changing accounts requires a new password.'],gmail_auth:['Google 拒绝登录。请点「修改 Gmail 设置」，确认邮箱与生成密码的账号一致。更改过 Google 登录密码后，需重新生成应用专用密码。','Google refused sign-in. Choose Edit Gmail settings. Make sure the password belongs to this address. If your Google password changed, create a new app password.'],gmail_busy:['Gmail 暂时限制发送，请稍后重试','Gmail temporarily limited sending. Try again later.'],gmail_failed:['Gmail 发送未确认，请检查收件箱、账号权限和网络','Gmail did not confirm sending. Check your inbox, account access and connectivity.'],pause_first:['请先暂停自动出款','Pause payouts first.'],email:['请填写一个有效的收件邮箱','Enter one valid email address.'],mail_binding:['请管理员添加 Cloudflare EMAIL 发信绑定','Ask the operator to add the Cloudflare EMAIL binding.'],mail_sender:['发件域名未就绪，请检查 Cloudflare Email Sending 和 MAIL_FROM','Check the sending domain and MAIL_FROM in Cloudflare.'],mail_recipient:['请先在 Cloudflare 验证收件邮箱，并检查地址限制','Verify the destination address in Cloudflare and check any recipient restrictions.'],name:['显示名称不能超过 50 个字符','Use up to 50 characters for the display name.'],binding:['请先在 Cloudflare 绑定自己的通行密钥','Approve your device in Cloudflare first'],noSupport:['请使用支持通行密钥的浏览器并通过 HTTPS 打开','Use a passkey-capable browser over HTTPS'],passkey:['验证未完成，请重试','Verification did not finish. Please retry.'],keys:['请检查 API Key 与 Secret 是否成对填写','Enter both the API Key and Secret.'],limit:['请输入大于 0、不超过 10000 的本金上限','Enter a cap above 0 and up to 10000.'],amount:['请输入普通十进制金额','Use decimal amounts.'],keys_locked:['请保留原店铺密钥标识，更换前须迁移账本','API key IDs locked. Migrate the ledger to change stores.'],access:['通行密钥验证失败，请重试','Passkey check failed. Retry'],service:['服务异常，请检查 D1 和设备绑定','Check D1 and the device binding'],preflight:['需要验证通知、定时心跳、有效入账及启用确认词','Check verification, scheduler, receipt and confirmation phrase'],pending:['有在途或待领批次，请先核账','Resolve pending batches first'],ledger_locked:['店铺、链、币种、时差已锁定','Ledger identity is locked'],delivery:['发送失败，请检查渠道权限和地址','Delivery failed. Check provider and recipient.'],code:['测试码无效或过期','Invalid or expired test code'],wait:['请稍后重试','Please retry later'],chat:['请重新私发 /start 并检查机器人令牌','Send /start privately again and check the bot token.']};
 async function task(fn){
- const b=[...document.querySelectorAll('button')];b.forEach(i=>i.disabled=true);
- try{await fn()}catch(e){toast(errors[e.message]?t(...errors[e.message]):t('请检查 ','Check ')+e.message)}finally{b.forEach(i=>i.disabled=false)}
+ const b=[...document.querySelectorAll('button:not(:disabled)')];b.forEach(i=>i.disabled=true);
+ try{await fn()}catch(e){toast(errors[e.message]?t(...errors[e.message]):t('请检查 ','Check ')+e.message)}finally{b.forEach(i=>i.disabled=false);if(gmailPanel&&$('#gCheck'))gmailCountdown()}
 }
 let expire;
 function touch(){clearTimeout(expire);expire=setTimeout(()=>{if(key){key='';data=null;edit=false;render();toast(t('已自动退出','Session closed'))}},900000)}
@@ -182,15 +274,36 @@ document.addEventListener('submit',ev=>{
    if(step!==2)return;
    if(['mail','both'].includes(x.channel)&&!f.elements.to.reportValidity())return;
    if(x.channel==='gmail'){
-    if(!f.elements.gmail.reportValidity()||!f.elements.gmailPassword.reportValidity())return;
-    if(!f.elements.gmailTo.checkValidity()){f.elements.gmailTo.closest('details').open=true;f.elements.gmailTo.reportValidity();return}
+    if(!checkGmail(f))return;
+    const button=f.querySelector('button:not([type])'),label=button.textContent;
+    button.textContent=t('正在保存…','Saving…');
+    try{
+     const input=Object.fromEntries(new FormData(f));
+     const saved=await api('save',{...input,rev:data.rev});
+     button.textContent=t('正在发送验证码…','Sending code…');
+     const recipient=input.gmailTo.trim()||input.gmail.trim().toLowerCase();
+     await showGmailCheck({gmailRev:saved.rev,recipient});
+    }finally{button.textContent=label}
+    return;
    }
+  }
+  if(f.id==='gConfirm'){
+   const code=x.code.replace(/\s/g,'');
+   if(!/^[0-9a-fA-F]{8}$/.test(code)){
+    $('#gCodeError').textContent=t('请填写邮件里的 8 位验证码。16 位应用专用密码只在上一步使用。','Enter the 8-character code in your email. The 16-character app password was for the previous step.');
+    return;
+   }
+   try{await api('verify',{code,rev:data.rev})}catch(err){
+    if(err.message!=='code')throw err;
+    $('#gCodeError').textContent=t('验证码错误或已过期。请使用最新邮件中的验证码，或重新发送。','Invalid or expired code. Use the newest email or resend the code.');
+    f.elements.code.select();return
+   }
+   gmailPanel=false;await load();window.scrollTo(0,0);
+   toast(t('Gmail 已验证。当前仅试算，不会出款。','Gmail verified. Preview only. No funds move.'));return
   }
   x.rev=data.rev;
   await api(({arm:'start',config:'save',verify:'verify'})[f.id],x);await load();
-  if(f.id==='config'&&x.channel==='gmail'){
-   $('[data-action=test]')?.scrollIntoView({block:'center'});toast(t('已保存，请点击「发送测试码」验证 Gmail','Saved. Select Send test code to verify Gmail.'));
-  }else{window.scrollTo(0,0);toast(t('已更新','Updated'))}
+  window.scrollTo(0,0);toast(t('已更新','Updated'));
  });
 });
 document.addEventListener('click',ev=>{
@@ -200,8 +313,16 @@ document.addEventListener('click',ev=>{
  if(['signin','createDevice','copyDevice','recheck'].includes(a)){
   try{await deviceAction(a)}catch(err){if(err.name==='NotAllowedError')throw Error('passkey');throw err}return
  }
- if(a==='lang'){const alt=$('#gmail details')?.open;zh=!zh;let vals=$('#config')?new FormData($('#config')):null;render();if(vals){for(let [k,z] of vals)$('#config').elements[k].value=z;$('#gmail details').open=!!alt;channel();drawStep()}return}
+ if(a==='lang'){const alt=$('#otherRecipient')?.open;zh=!zh;let vals=$('#config')?new FormData($('#config')):null;render();if(vals){for(let [k,z] of vals)$('#config').elements[k].value=z;$('#otherRecipient').open=!!alt;channel();drawStep()}return}
  if(a==='logout'){step=0;key='';data=null;edit=false;render();return}
+ if(a==='gmailContinue'){await showGmailCheck();return}
+ if(a==='gmailSend'){
+  clearInterval(gmailTimer);const label=b.textContent;b.textContent=t('正在发送…','Sending…');
+  try{await showGmailCheck({gmailRev:data.rev,recipient:data.settings.to})}finally{b.textContent=label}
+  return
+ }
+ if(a==='gmailEdit'){edit=true;step=2;render();window.scrollTo(0,0);$('#config [name=gmail]').focus({preventScroll:true});return}
+ if(a==='refresh')gmailPanel=false;
  if(a==='edit'||a==='delivery'){edit=true;step=a==='delivery'?2:0;render();if(step===2){$('[name=channel]').value='gmail';channel();drawStep()}window.scrollTo(0,0);return}
  if(a==='handoff'){
    const body='Please configure these two signed webhook destinations for '+(data.settings.store?'payout store '+data.settings.store:'my store (please confirm the store with me first)')+'. Please confirm that existing merchant callbacks will remain intact before making any changes.\nCheckout webhook: '+location.origin+'/hooks/checkout\nClaim Link webhook: '+location.origin+'/hooks/claim\nPlease confirm live auto-payout access, egress restrictions and payout fees.';

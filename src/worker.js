@@ -373,7 +373,8 @@ async function admin(r,e,now){
   if(!s)return {setup:true,mailIssue};
   const {key,secret,payKey,paySecret,brevo,from,mailSender,gmailPassword,bot,...safe}=c;
   safe.store=await payoutStore(e,c);
-  return {settings:safe,mailIssue,capCeiling:CAP_CEILING,separate:!!payKey,hasReceipt:!!await one(e,"SELECT 1 FROM events WHERE issue='' LIMIT 1"),start:s.start,verified:deliveryOK(e,c,s)?1:0,tick:s.tick,rev:s.rev,now,
+  const gmailCheck=c.channel==='gmail'?{pending:!!s.challenge&&s.expires>now&&s.tries<5,retryAt:s.sent+30001}:undefined;
+  return {settings:safe,gmailCheck,mailIssue,capCeiling:CAP_CEILING,separate:!!payKey,hasReceipt:!!await one(e,"SELECT 1 FROM events WHERE issue='' LIMIT 1"),start:s.start,verified:deliveryOK(e,c,s)?1:0,tick:s.tick,rev:s.rev,now,
    current:await aggregate(e,day(c,now)),today:day(c,now),
    rows:await all(e,'SELECT day,amount,qty,status,detail,notice,tx FROM batches ORDER BY day DESC LIMIT 31'),
    pending:await all(e,"SELECT day,amount,notice FROM batches WHERE status='ready' ORDER BY day DESC LIMIT 50"),
@@ -388,23 +389,28 @@ async function admin(r,e,now){
   const vault=await seal(e,next,'settings');
   const changed=s?await run(e,'UPDATE settings SET vault=?,verified=0,challenge=NULL,rev=rev+1 WHERE id=1 AND rev=? AND start IS NULL AND NOT EXISTS(SELECT 1 FROM batches WHERE status IN (\'queued\',\'ready\'))',vault,x.rev):await run(e,'INSERT OR IGNORE INTO settings(id,vault) VALUES(1,?)',vault);
   must(changed.meta.changes,'stale',409);
-  return {ok:true};
+  return {ok:true,rev:s?s.rev+1:0};
  }
  must(s,'setup',409);
  if(path==='/api/test'||path==='/api/verify')must(!s.start||deliveryOK(e,c,s),'pause_first',409);
  if(path==='/api/test'){
+  if(x.gmailRev!==undefined||x.recipient!==undefined){
+   must(c.channel==='gmail'&&x.gmailRev===s.rev&&x.recipient===c.to&&!s.start,'stale',409);
+  }
   must(c.channel!=='later','delivery',409);
   const a=hex(crypto.getRandomValues(new Uint8Array(4))),b=c.channel==='both'?hex(crypto.getRandomValues(new Uint8Array(4))):a;
   if(usesMail(c))must(!mailSetup(e),mailSetup(e),409);
   const answer=await hash((a===b?a:a+b)+e.ADMIN_KEY+(usesMail(c)?'|mail:'+sender(e):''));
   const lock=await run(e,'UPDATE settings SET challenge=NULL,sent=?,tries=0 WHERE id=1 AND rev=? AND sent<?',now,s.rev,now-30000);
   must(lock.meta.changes,'wait',429);
-  const issue=await notify(e,c,'Connection test','Verification code: '+a+' · No funds moved.','Verification code: '+b+' · No funds moved.');
+  const issue=await notify(e,c,c.channel==='gmail'?'Gmail verification':'Connection test','Verification code: '+a+' · No funds moved.'+(c.channel==='gmail'?'\n\nEnter this code in Daily Settlement within 10 minutes. Never share it.\n请在 10 分钟内回到每日结算助手填写上方验证码，请勿转发。':''),'Verification code: '+b+' · No funds moved.');
   must(!issue,issue,502);
-  await run(e,'UPDATE settings SET challenge=?,expires=? WHERE id=1 AND rev=? AND sent=?',answer,now+600000,s.rev,now);
+  const sent=await run(e,'UPDATE settings SET challenge=?,expires=? WHERE id=1 AND rev=? AND sent=?',answer,now+600000,s.rev,now);
+  must(sent.meta.changes,'stale',409);
   return {ok:true};
  }
  if(path==='/api/verify'){
+  if(x.rev!==undefined)must(x.rev===s.rev,'stale',409);
   if(usesMail(c))must(!mailSetup(e),mailSetup(e),409);
   const digest=await hash(String(x.code).toLowerCase().replace(/\s/g,'')+e.ADMIN_KEY+(usesMail(c)?'|mail:'+sender(e):''));
   const {brevo,from,...verified}=c;

@@ -366,3 +366,40 @@ test('Gmail failure never verifies or falls back to another channel',async()=>{
   assert.equal((await f.api('state')).verified,0);
  }
 });
+test('Gmail wizard sends only to the saved recipient and revision, then stays in preview',async()=>{
+ const f=setup(),messages=simulatedGmail(f);
+ const {rev}=await f.api('save',gmailConfig),req={gmailRev:rev,recipient:gmailConfig.gmail};
+ const before=await f.api('state');
+ assert.equal(before.rev,rev);assert.equal(before.gmailCheck.pending,false);
+ await f.api('test',{...req,gmailRev:rev+1},409);
+ await f.api('test',{...req,recipient:'other@example.org'},409);
+ assert.equal(messages.length,0);
+ await f.api('test',req);
+ assert.deepEqual((await f.api('state')).gmailCheck,{pending:true,retryAt:f.now+30001});
+ await f.api('test',req,429);
+ assert.equal(messages.length,1);
+ const code=messages[0].body.split(' ')[2];
+ assert.match(code,/^[a-f0-9]{8}$/);
+ await f.api('verify',{code,rev:rev+1},409);
+ await f.api('verify',{code:code.toUpperCase(),rev});
+ const s=await f.api('state');
+ assert.equal(s.gmailCheck.pending,false);assert.equal(s.verified,1);assert(!s.start);
+ assert.equal(f.calls.length,0);
+});
+test('Gmail wizard handles expired and exhausted codes and allows resend',async()=>{
+ const f=setup(),messages=simulatedGmail(f);
+ const {rev}=await f.api('save',gmailConfig),req={gmailRev:rev,recipient:gmailConfig.gmail};
+ await f.api('test',req);
+ f.advance(600001);
+ assert.equal((await f.api('state')).gmailCheck.pending,false);
+ await f.api('verify',{code:messages[0].body.split(' ')[2],rev},400);
+ await f.api('test',req);
+ for(let i=0;i<5;i++)await f.api('verify',{code:'invalid',rev},400);
+ assert.equal((await f.api('state')).gmailCheck.pending,false);
+ await f.api('verify',{code:messages[1].body.split(' ')[2],rev},400);
+ f.advance(31000);
+ await f.api('test',req);
+ await f.api('verify',{code:messages[2].body.split(' ')[2],rev});
+ assert.equal((await f.api('state')).verified,1);
+ assert.equal(f.calls.length,0);
+});

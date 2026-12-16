@@ -6,5 +6,6 @@
   "preview_urls":false,
   "observability":{"enabled":false},
   "d1_databases":[{"binding":"DB","database_name":"daily-settlement-ledger"}],
+  "send_email":[{"name":"EMAIL"}],
   "triggers":{"crons":["*/5 * * * *"]}
 }

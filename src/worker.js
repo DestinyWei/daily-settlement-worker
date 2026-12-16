@@ -62,12 +62,19 @@ async function matchStore(e,c,value){
  }
  must(await payoutStore(e,c)===value,'claim',409);
 }
-const email=x=>/^[^\s@<>]+@[^\s@<>]+\.[a-z0-9]+$/i.test(x);
+const email=x=>typeof x==='string'&&x.length<=254&&/^[A-Za-z0-9_+%-]+(?:\.[A-Za-z0-9_+%-]+)*@(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[A-Za-z]{2,63}$/.test(x)&&x.split('@')[0].length<=64;
+const usesMail=c=>['mail','both'].includes(c.channel);
+function sender(e){
+ const address=String(e.MAIL_FROM||'').trim();
+ return email(address)&&!/@(gmail\.com|googlemail\.com|(?:[\w.-]+\.)?workers\.dev)$/i.test(address)?address:'';
+}
+const mailSetup=e=>!e.EMAIL?.send?'mail_binding':!sender(e)?'mail_sender':'';
+const deliveryOK=(e,c,s)=>!!s.verified&&(!usesMail(c)||(!mailSetup(e)&&c.mailSender===sender(e)));
 function validate(x,old){
  let c={};
- for(let k of ['name','coin','time','key','secret','payKey','paySecret','to','from','brevo','bot','chat','channel']){
+ for(let k of ['name','coin','time','key','secret','payKey','paySecret','to','bot','chat','channel']){
   c[k]=String(x[k]??'').trim();must(c[k].length<=512&&!/[\r\n]/.test(c[k]),k);
-  if(old&&['key','secret','payKey','paySecret','brevo','bot'].includes(k)&&!c[k])c[k]=old[k];
+  if(old&&['key','secret','payKey','paySecret','bot'].includes(k)&&!c[k])c[k]=old[k];
  }
  c.chain=Number(x.chain);c.offset=Number(x.offset);
  must(!x.store||x.store===old?.store,'ledger_locked',409);
@@ -79,8 +86,8 @@ function validate(x,old){
  c.max=old?.max||''; // Preview never grants a payout limit.
  must(c.key&&c.secret&&!!c.payKey===!!c.paySecret,'keys');
  must(['later','mail','tg','both'].includes(c.channel),'channel');
- if(['mail','both'].includes(c.channel))must(c.brevo&&email(c.from)&&email(c.to),'email');
- else c.brevo=c.from=c.to='';
+ if(usesMail(c))must(email(c.to),'email');
+ else c.to='';
  if(['tg','both'].includes(c.channel))must(/^\d+:[\w-]{15,}$/.test(c.bot)&&/^[1-9]\d{2,18}$/.test(c.chat),'telegram');
  else c.bot=c.chat='';
  // Changing the ledger scope requires another instance. Don't repurpose a ledger.
@@ -94,16 +101,31 @@ async function post(url,body,headers={},timeout=10000){
  if(r.status>=300&&r.status<400)throw Object.assign(new Error('redirect'),{safe:'redirect'});
  const j=await r.json();return {ok:r.ok,j};
 }
-async function notify(c,subject,main,second=main){
+async function sendMail(e,c,subject,text){
+ const issue=mailSetup(e);
+ if(issue)return issue;
+ if(!email(c.to))return 'email';
+ try{
+  const result=await e.EMAIL.send({from:sender(e),to:c.to,subject:c.name+' | '+subject,text});
+  return result?.messageId?'':'delivery';
+ }catch(err){
+  switch(err?.code){
+   case 'E_SENDER_DOMAIN_NOT_AVAILABLE':case 'E_SENDER_NOT_ALLOWED':return 'mail_sender';
+   case 'E_RECIPIENT_NOT_ALLOWED':case 'E_RECIPIENT_NOT_VERIFIED':return 'mail_recipient';
+   case 'E_RATE_LIMIT_EXCEEDED':return 'wait';
+   default:return 'delivery';
+  }
+ }
+}
+async function notify(e,c,subject,main,second=main){
  const tasks=[];
- if(['mail','both'].includes(c.channel))tasks.push(post('https://api.brevo.com/v3/smtp/email',JSON.stringify({
-  sender:{email:c.from,name:'Daily Settlement'},to:[{email:c.to}],subject:c.name+' | '+subject,textContent:main
- }),{'api-key':c.brevo}).then(({ok,j})=>ok&&!!j.messageId));
+ if(usesMail(c))tasks.push(sendMail(e,c,subject,main));
  if(['tg','both'].includes(c.channel))tasks.push(post('https://api.telegram.org/bot'+c.bot+'/sendMessage',JSON.stringify({
   chat_id:c.chat,text:c.name+' | '+subject+'\n'+second,protect_content:true,link_preview_options:{is_disabled:true}
- })).then(({ok,j})=>ok&&j.ok===true));
+ })).then(({ok,j})=>ok&&j.ok===true?'':'delivery'));
  const sent=await Promise.allSettled(tasks);
- return sent.length>0&&sent.every(r=>r.status==='fulfilled'&&r.value);
+ if(!sent.length)return 'delivery';
+ return sent.map(r=>r.status==='fulfilled'?r.value:'delivery').find(Boolean)||'';
 }
 const payCred=c=>[c.payKey||c.key,c.paySecret||c.secret];
 const id=x=>typeof x==='string'&&/^[\w.:-]{1,180}$/.test(x);
@@ -217,7 +239,7 @@ async function deliver(e,c,now){
   second=info+'Claim code: '+code+'\nOpen your saved Daily Settlement dashboard. Never share this code.';
   main=c.channel==='both'?info+'Open the claim link. Check the full wallet address and network. Code sent separately.\n'+await seal(e,b.url,b.ref,true):second;
  }
- const ok=await notify(c,title,main,second);
+ const ok=!(await notify(e,c,title,main,second));
  const remind=ok&&b.status==='ready'&&!b.reminder;
  const next=ok?(remind?now+7200000:0):(b.attempts>=5?0:now+300000*2**b.attempts);
  await run(e,`UPDATE batches SET due=?,notice=?,attempts=?,reminder=? WHERE day=? AND status=? AND due=?`,next,ok?1:-1,ok?0:b.attempts+1,remind?1:b.reminder,b.day,b.status,now+240000);
@@ -227,11 +249,13 @@ async function tick(e,now){
  const s=await setting(e);if(!s)return;
  const c=await config(e,s);
  await run(e,'UPDATE settings SET tick=? WHERE id=1',now);
+ // A previous provider's verification must never enable a new delivery route.
+ if(s.start&&!deliveryOK(e,c,s))return;
  const today=day(c,now),yday=day(c,now-86400000);
  const [h,m]=c.time.split(':').map(Number);
  if(now>=midnight(c,today)+(h*60+m)*60000)await closeDay(e,c,s,yday,now);
  await fund(e,c,s,now);
- if(s.verified)await deliver(e,c,now);
+ if(deliveryOK(e,c,s))await deliver(e,c,now);
 }
 import {verifyAuthenticationResponse,verifyRegistrationResponse} from '@simplewebauthn/server';
 const baseurl=b=>b64(b).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
@@ -247,7 +271,7 @@ function paired(e,origin){
  must(v==='v3'&&host&&id&&pk&&seed&&!extra&&/^[\w-]{43}$/.test(seed)&&raw.length<4096,'binding',503);
  const site=dec.decode(unurl(host));
  must(!origin||site===origin,'origin',403);
- return {DB:e.DB,ADMIN_KEY:legacy(e.ADMIN_KEY)?e.ADMIN_KEY:seed,owner:{site,id,pk},sessionKey:raw};
+ return {DB:e.DB,EMAIL:e.EMAIL,MAIL_FROM:e.MAIL_FROM,ADMIN_KEY:legacy(e.ADMIN_KEY)?e.ADMIN_KEY:seed,owner:{site,id,pk},sessionKey:raw};
 }
 async function issueSession(e,origin,now){
  const expiry=now+900000;
@@ -335,10 +359,11 @@ async function admin(r,e,now){
   return {items:await all(e,'SELECT tx,amount,issue,at FROM events WHERE day=? ORDER BY at,tx LIMIT 501',x.day)};
  }
  if(path==='/api/state'){
-  if(!s)return {setup:true};
-  const {key,secret,payKey,paySecret,brevo,bot,...safe}=c;
+  const mailIssue=mailSetup(e);
+  if(!s)return {setup:true,mailIssue};
+  const {key,secret,payKey,paySecret,brevo,from,mailSender,bot,...safe}=c;
   safe.store=await payoutStore(e,c);
-  return {settings:safe,capCeiling:CAP_CEILING,separate:!!payKey,hasReceipt:!!await one(e,"SELECT 1 FROM events WHERE issue='' LIMIT 1"),start:s.start,verified:s.verified,tick:s.tick,rev:s.rev,now,
+  return {settings:safe,mailIssue,capCeiling:CAP_CEILING,separate:!!payKey,hasReceipt:!!await one(e,"SELECT 1 FROM events WHERE issue='' LIMIT 1"),start:s.start,verified:deliveryOK(e,c,s)?1:0,tick:s.tick,rev:s.rev,now,
    current:await aggregate(e,day(c,now)),today:day(c,now),
    rows:await all(e,'SELECT day,amount,qty,status,detail,notice,tx FROM batches ORDER BY day DESC LIMIT 31'),
    pending:await all(e,"SELECT day,amount,notice FROM batches WHERE status='ready' ORDER BY day DESC LIMIT 50"),
@@ -356,23 +381,30 @@ async function admin(r,e,now){
   return {ok:true};
  }
  must(s,'setup',409);
+ if(path==='/api/test'||path==='/api/verify')must(!s.start||deliveryOK(e,c,s),'pause_first',409);
  if(path==='/api/test'){
   must(c.channel!=='later','delivery',409);
   const a=hex(crypto.getRandomValues(new Uint8Array(4))),b=c.channel==='both'?hex(crypto.getRandomValues(new Uint8Array(4))):a;
-  const answer=await hash((a===b?a:a+b)+e.ADMIN_KEY);
+  if(usesMail(c))must(!mailSetup(e),mailSetup(e),409);
+  const answer=await hash((a===b?a:a+b)+e.ADMIN_KEY+(usesMail(c)?'|mail:'+sender(e):''));
   const lock=await run(e,'UPDATE settings SET challenge=NULL,sent=?,tries=0 WHERE id=1 AND rev=? AND sent<?',now,s.rev,now-30000);
   must(lock.meta.changes,'wait',429);
-  must(await notify(c,'Connection test','Verification code: '+a+' · No funds moved.','Verification code: '+b+' · No funds moved.'),'delivery',502);
+  const issue=await notify(e,c,'Connection test','Verification code: '+a+' · No funds moved.','Verification code: '+b+' · No funds moved.');
+  must(!issue,issue,502);
   await run(e,'UPDATE settings SET challenge=?,expires=? WHERE id=1 AND rev=? AND sent=?',answer,now+600000,s.rev,now);
   return {ok:true};
  }
  if(path==='/api/verify'){
-  const digest=await hash(String(x.code).toLowerCase().replace(/\s/g,'')+e.ADMIN_KEY);
-  const ok=await run(e,'UPDATE settings SET verified=1,challenge=NULL,rev=rev+1 WHERE id=1 AND challenge=? AND expires>? AND tries<5',digest,now);
+  if(usesMail(c))must(!mailSetup(e),mailSetup(e),409);
+  const digest=await hash(String(x.code).toLowerCase().replace(/\s/g,'')+e.ADMIN_KEY+(usesMail(c)?'|mail:'+sender(e):''));
+  const {brevo,from,...verified}=c;
+  verified.mailSender=usesMail(c)?sender(e):'';
+  const vault=await seal(e,verified,'settings');
+  const ok=await run(e,'UPDATE settings SET verified=1,vault=?,challenge=NULL,rev=rev+1 WHERE id=1 AND rev=? AND challenge=? AND expires>? AND tries<5',vault,s.rev,digest,now);
   if(!ok.meta.changes){await run(e,'UPDATE settings SET tries=tries+1 WHERE id=1');must(false,'code')}
  }else if(path==='/api/start'){
   must(origin.startsWith('https://'),'https',403);
-  must(c.channel!=='later'&&x.confirm==='ENABLE LIVE PAYOUTS'&&s.verified&&!s.start&&s.tick>now-1200000&&s.tick>0&&await one(e,"SELECT 1 FROM events WHERE issue=''"),'preflight',409);
+  must(c.channel!=='later'&&x.confirm==='ENABLE LIVE PAYOUTS'&&deliveryOK(e,c,s)&&!s.start&&s.tick>now-1200000&&s.tick>0&&await one(e,"SELECT 1 FROM events WHERE issue=''"),'preflight',409);
   const max=typeof x.max==='string'?x.max.trim():'';
   must(validCap(max),'limit');
   const vault=await seal(e,{...c,max},'settings');

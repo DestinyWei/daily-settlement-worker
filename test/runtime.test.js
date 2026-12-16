@@ -57,3 +57,19 @@ test('workerd validates provider signatures and refuses redirects without exposi
   assert.equal(calls.length,4);
  }finally{await mf.dispose()}
 });
+test('Cloudflare native email binding accepts one test message in the local simulator only',async()=>{
+ const base='https://mail.test',owner=device(base);
+ const mf=new Miniflare({modules:true,script:readFileSync('worker.js','utf8'),compatibilityDate:'2026-05-14',bindings:{OWNER_PASSKEY:owner.pin,MAIL_FROM:'settlement@example.com'},d1Databases:['DB'],email:{send_email:[{name:'EMAIL',allowed_destination_addresses:['demo@example.org']}]},outboundService:()=>{throw Error('External fetch forbidden')}});
+ try{
+  let token='';
+  async function call(path,x={}){
+   const r=await mf.dispatchFetch(base+'/api/'+path,{method:'POST',headers:{Origin:base,Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(x)});
+   return r.json();
+  }
+  token=(await call('login',owner.assertion(await call('challenge')))).token;
+  assert.equal((await call('state')).mailIssue,'');
+  assert((await call('save',{chain:56,coin:'USDT',offset:0,time:'00:05',key:'abc',secret:'demo',channel:'mail',to:'demo@example.org'})).ok);
+  assert.deepEqual(await call('test'),{ok:true});
+  assert.equal((await call('state')).verified,0);
+ }finally{await mf.dispose()}
+});

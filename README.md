@@ -18,11 +18,19 @@ An independent, single-store tool for reviewing AllScale checkout receipts and p
 
 **Store matching.** The payout API key selects the store. The documented ping has no store ID. The first signed [Claim Link callback](https://developer.allscale.io/webhooks/claim-link-webhook) matching a recorded reference, link, amount and asset pins the store ID. Later mismatches are rejected. Existing ledgers keep their original store and reference format. Before enabling live mode, confirm which store owns the credentials. Automatic binding happens after funding and cannot verify your intended store in advance.
 
+## Cloudflare email (optional)
+
+- **Operator setup, once per deployment.** In Cloudflare → Compute → Email Service → [Email Sending](https://dash.cloudflare.com/?to=/:account/email-service/sending), use an [onboarded sending domain](https://developers.cloudflare.com/email-service/configuration/domains/). A workers.dev address alone cannot send mail. Review the DNS changes with the domain owner before onboarding. Email Sending alone does not require moving your inbound mail.
+- In Worker → Settings → Runtime variables and secrets, add a **Secret** named `MAIL_FROM` with a sender like `settlement@your-domain.example` on that domain. The template includes the native `EMAIL` send binding. Existing deployments need the same send_email entry as wrangler.jsonc. Do not use a gmail.com address as the sender.
+- **Recipient setup.** On Workers Free, add the recipient (Gmail supported) under [Destination Addresses](https://dash.cloudflare.com/?to=/:account/email-service/routing/destination-addresses) and verify the link from Cloudflare. [Sending to verified recipients is free](https://developers.cloudflare.com/email-service/configuration/destination-addresses/). Domain registration and other service usage are separate. Avoid unverified recipients on paid plans.
+- In the assistant select Email and enter only the recipient. Save, then choose **Send test code** and verify the code within 10 minutes. No Gmail password or external mail API key is needed. If email is not configured, you can still save in preview or use Telegram.
+- For existing email users, pause and reconcile before upgrading. The old provider is never called and the prior verification is not reused. Save or verify again to discard old email credentials from the current configuration and revoke them at the old provider. Do not change the sender while a payout is in progress.
+
 ## Delivery and activation
 
 - Confirm the local daily principal cap at activation. It defaults to 10,000 units of the selected token for new operators and retains any saved lower cap. This does not query or change the separate [AllScale signing policy](https://developer.allscale.io/api-reference/claim-links/create-auto-payout). A total above the local cap holds the whole batch.
 
-- For Telegram, create a dedicated bot with @BotFather, send it /start privately and use **Detect private chat** within 15 minutes. Email requires an approved Brevo transactional sender. Send and verify the test code. For both channels enter the email code followed by the Telegram code.
+- For Telegram, create a dedicated bot with @BotFather, send it /start privately and use **Detect private chat** within 15 minutes. Send and verify the test code. For both channels enter the email code followed by the Telegram code.
 - A single channel sends only the claim code. Open the funded link from your bookmarked dashboard. With both channels the link is emailed and the code arrives on Telegram. Check the full address, network and amount before submitting a claim.
 - Before enabling payouts, verify merchant authorization, live auto-payout scope, available balance including fees and any egress IP allowlist. Confirm your provider's production availability and the fee agreement. The tool does not calculate a separate commission or verify that your contract rate was applied. A claim code does not lock a wallet address. Do not enable live mode if the merchant requires that restriction.
 - Live activation requires a recent scheduler run, at least one valid receipt, verified delivery and explicit confirmation. Creating a link moves funds immediately. The operator still needs to complete the claim. Monday activation first covers Tuesday's receipts for a Wednesday run. Pausing cannot reverse transactions already in progress. Start with a small cap and review the original reference before handling any uncertain result.
@@ -44,8 +52,9 @@ Preserve your hostname, database, original OWNER_PASSKEY and any existing ADMIN_
 3. 点“创建通行密钥”，用指纹、面容或系统解锁确认。点击“复制设备绑定值”，在密码管理器中做好备份。回到同一个 Cloudflare Worker → Settings → Runtime variables and secrets → Add，类型选 Secret，名称为 `OWNER_PASSKEY`，将绑定值粘贴到 Value 后点 Deploy。只使用自己在该页面生成的值，不能转发或使用别人给你的值。
 4. 返回应用刷新，点“使用通行密钥登录”。首次确认后日常登录无需输入密码，每次会话有效 15 分钟。设备私钥由通行密钥提供方保管。请使用可同步和恢复的通行密钥，妥善备份绑定值。绑定值中含数据加密所需的随机密钥。旧版升级时保留原有 ADMIN_KEY，禁止直接覆盖原密钥或绑定值。升级前请暂停已有正式任务并核账，设备绑定后原计划可能恢复。
 5. 填写收款密钥，出款使用独立密钥时再填写出款密钥。确认币种、网络、时差和结算时间，名称选填。首次保存后密钥 ID、域名、币种、网络和时差会锁定。出款密钥决定店铺。首条签名、批次、链接、金额和币种均匹配的出款回调会自动绑定店铺 ID，旧账本保留原绑定。首笔出款前请先确认密钥所属店铺。
-6. 在连接检查中复制给 AllScale 的英文说明，登记收款和领取回调。已有回调时先确认支持并行投递，切勿覆盖。按回调到达日汇总实收净额，无法发现完全漏发的订单。至少核对一个完整日的 CSV 及平台账单。
-7. 正式启用时确认本地每日本金上限。新用户默认 10,000 个所选币种，可调低，超限暂停整批。已有上限保持不变。另行核实平台授权额度、通知、权限、费率、余额及出口 IP 要求。创建链接会立即划出资金，仍需人工核对并输入地址。领取码无法锁定收款钱包。若商户必须锁址，请仅使用试算。周一启用将从周二入账开始统计，周三首次正式执行。暂停无法撤回在途资金。异常、超额、每日超过 500 笔或错过窗口的批次需人工处理。禁止重复部署处理同一商户账本。
+6. 选用邮箱通知时，管理员先在 Cloudflare 的 Email Sending 接入发件域名，然后在 Worker 设置里添加 Secret `MAIL_FROM`，值为该域名的发件地址。模板自带 EMAIL 绑定。免费版在 Email Routing → Destination Addresses 添加接收地址并点击验证邮件中的链接。助手页面只填收件邮箱，支持 Gmail。保存后点击“发送测试码”并在 10 分钟内验证。没有发信域名也可先试算或使用 Telegram。旧邮件用户升级前先暂停和核账，升级后重新验证并撤销旧服务密钥。
+7. 在连接检查中复制给 AllScale 的英文说明，登记收款和领取回调。已有回调时先确认支持并行投递，切勿覆盖。按回调到达日汇总实收净额，无法发现完全漏发的订单。至少核对一个完整日的 CSV 及平台账单。
+8. 正式启用时确认本地每日本金上限。新用户默认 10,000 个所选币种，可调低，超限暂停整批。已有上限保持不变。另行核实平台授权额度、通知、权限、费率、余额及出口 IP 要求。创建链接会立即划出资金，仍需人工核对并输入地址。领取码无法锁定收款钱包。若商户必须锁址，请仅使用试算。周一启用将从周二入账开始统计，周三首次正式执行。暂停无法撤回在途资金。异常、超额、每日超过 500 笔或错过窗口的批次需人工处理。禁止重复部署处理同一商户账本。
 
 ## Development
 

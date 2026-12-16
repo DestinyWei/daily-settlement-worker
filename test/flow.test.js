@@ -4,9 +4,8 @@ import {readFileSync} from 'node:fs';
 import {createHash,createHmac,randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 const read=p=>readFileSync(p,'utf8');
-const code=read('worker.js');
-assert(code.includes(read('src/worker.js'))&&code.includes(JSON.stringify(read('src/ui.html'))),'rebuild first');
-const {handle,tick,day,units,show}=await import('data:text/javascript;base64,'+Buffer.from(code+'\nexport {handle,tick,day,units,show}').toString('base64'));
+import {device} from './device.js';
+import {handle,tick,day,units,show} from '../src/worker.js';
 function mockD1(){
  const db=new DatabaseSync(':memory:');
  return {db,prepare(q){let params=[];const p=()=>db.prepare(q);
@@ -17,11 +16,12 @@ function mockD1(){
 const base='https://example.test', conf={name:'Sample',store:'store_1',chain:56,coin:'USDT',time:'00:05',offset:480,max:'100',key:'in',secret:'demo-secret',payKey:'out',paySecret:'payout-secret',bot:'12345:fake_token_for_test',chat:'1234567',channel:'both',brevo:'email-fake',from:'sender@example.com',to:'recipient@example.com'};
 const hash=s=>createHash('sha256').update(s).digest('hex'),sign=(s,v)=>'v1='+createHmac('sha256',s).update(v).digest('base64');
 function setup(){
- let e={DB:mockD1(),ADMIN_KEY:randomUUID()},now=Date.parse('2026-06-09T01:05:00Z');
- const f={e,calls:[],mail:[],tg:[],get now(){return now},advance(n){now+=n},tick(){return tick(e,now)},
+ const owner=device(base);let e={DB:mockD1(),ADMIN_KEY:randomUUID(),OWNER_PASSKEY:owner.pin},now=Date.parse('2026-06-09T01:05:00Z');
+ const f={e,owner,calls:[],mail:[],tg:[],get now(){return now},advance(n){now+=n},tick(){return tick(e,now)},
  async api(path,x={},status=200){
   const headers={Origin:base,'Content-Type':'application/json'};
-  const login=await handle(new Request(base+'/api/login',{method:'POST',headers,body:JSON.stringify({password:e.ADMIN_KEY})}),e,now);
+  const opts=await (await handle(new Request(base+'/api/challenge',{method:'POST',headers,body:'{}'}),e,now)).json();
+  const login=await handle(new Request(base+'/api/login',{method:'POST',headers,body:JSON.stringify(owner.assertion(opts))}),e,now);
   const token=(await login.json()).token;
   const r=await handle(new Request(base+'/api/'+path,{method:'POST',headers:{Origin:base,Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(x)}),e,now);
   const j=await r.json();assert.equal(r.status,status,path+' '+JSON.stringify(j));return j;
@@ -139,10 +139,16 @@ test('no unauthenticated setup, sessions expire and are scoped to one origin',as
  const f=setup();
  const post=(origin,path,x,token='')=>handle(new Request(origin+'/api/'+path,{method:'POST',headers:{Origin:origin,Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(x)}),f.e,f.now);
  assert.equal((await post(base,'save',conf)).status,401);
- const {token}=await (await post(base,'login',{password:f.e.ADMIN_KEY})).json();
- assert.equal((await post('https://second.test','state',{},token)).status,401);
+ const opts=await (await post(base,'challenge',{})).json();
+ const proof=f.owner.assertion(opts);
+ assert.equal((await post(base,'login',f.owner.assertion(opts,1))).status,401);
+ assert.equal((await post(base,'login',device(base).assertion(opts))).status,401);
+ const {token}=await (await post(base,'login',proof)).json();
+ assert(token);
+ assert.equal((await post(base,'login',proof)).status,401);
+ assert.equal((await post('https://second.test','state',{},token)).status,403);
  f.advance(900000);assert.equal((await post(base,'state',{},token)).status,401);
- f.e.ADMIN_KEY='weak';assert.equal((await post(base,'login',{password:'weak'})).status,503);
+ delete f.e.OWNER_PASSKEY;assert.equal((await post(base,'login',{password:'weak'})).status,503);
 });
 test('preview works before choosing a notification service',async()=>{
  const f=setup();await f.api('save',{...conf,channel:'later'});

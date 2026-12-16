@@ -1,3 +1,4 @@
+import {device} from './device.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Miniflare} from 'miniflare';
@@ -5,9 +6,11 @@ import {readFileSync} from 'node:fs';
 import {createHash,createHmac,randomUUID} from 'node:crypto';
 test('workerd + real D1 emulation, offline',async()=>{
  const base='https://local.test',key=randomUUID();
- const mf=new Miniflare({modules:true,script:readFileSync('worker.js','utf8'),compatibilityDate:'2026-05-14',bindings:{ADMIN_KEY:key},d1Databases:['DB'],outboundService:()=>new Response('denied',{status:403})});
+ const owner=device(base);
+ const mf=new Miniflare({modules:true,script:readFileSync('worker.js','utf8'),compatibilityDate:'2026-05-14',bindings:{OWNER_PASSKEY:owner.pin,ADMIN_KEY:'11111111111111111111111111111111'},d1Databases:['DB'],outboundService:()=>new Response('denied',{status:403})});
  try{
- const login=await mf.dispatchFetch(base+'/api/login',{method:'POST',headers:{Origin:base,'Content-Type':'application/json'},body:JSON.stringify({password:key})});
+ const opts=await (await mf.dispatchFetch(base+'/api/challenge',{method:'POST',headers:{Origin:base,'Content-Type':'application/json'},body:'{}'})).json();
+ const login=await mf.dispatchFetch(base+'/api/login',{method:'POST',headers:{Origin:base,'Content-Type':'application/json'},body:JSON.stringify(owner.assertion(opts))});
  const {token}=await login.json();
  assert(token);
  const call=async(path,body={},k=token)=>{
@@ -25,7 +28,8 @@ test('workerd + real D1 emulation, offline',async()=>{
 test('workerd validates provider signatures and refuses redirects without exposing keys',async()=>{
  const secret=randomUUID(),base='https://preview.test',calls=[];
  const {Response:MockResponse}=await import('miniflare');
- const mf=new Miniflare({modules:true,script:readFileSync('worker.js','utf8'),compatibilityDate:'2026-05-14',d1Databases:['DB'],bindings:{ADMIN_KEY:secret},outboundService:r=>{
+ const owner=device(base);
+ const mf=new Miniflare({modules:true,script:readFileSync('worker.js','utf8'),compatibilityDate:'2026-05-14',d1Databases:['DB'],bindings:{OWNER_PASSKEY:owner.pin},outboundService:r=>{
   const path=new URL(r.url).pathname;
   calls.push(path);
   if(path==='/v1/test/ping'){
@@ -44,7 +48,7 @@ test('workerd validates provider signatures and refuses redirects without exposi
    return r.json();
   }
   assert.equal((await call('login',{password:randomUUID()})).error,'access');
-  token=(await call('login',{password:secret})).token;
+  token=(await call('login',owner.assertion(await call('challenge',{})))).token;
   assert.equal((await call('check',{key:'abc',secret:'demo'})).checkout,'ok');
   assert.equal((await call('check',{key:'abc',secret:'wrong'})).checkout,'20002');
   assert.equal((await call('check',{key:'bounce',secret:'demo'})).checkout,'redirect');

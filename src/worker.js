@@ -33,6 +33,7 @@ async function init(e){
  must(e.DB,'DB binding missing',503);
  if(initialized.has(e.DB))return;
  await e.DB.batch([
+ 'CREATE TABLE IF NOT EXISTS consumed(challenge TEXT PRIMARY KEY, expires INTEGER)',
  'CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY, vault TEXT, start TEXT, verified INTEGER DEFAULT 0, challenge TEXT, expires INTEGER, tries INTEGER DEFAULT 0, sent INTEGER DEFAULT 0, rev INTEGER DEFAULT 0, tick INTEGER DEFAULT 0)',
  'CREATE TABLE IF NOT EXISTS events(wid TEXT PRIMARY KEY, nonce TEXT UNIQUE, tx TEXT UNIQUE, day TEXT, amount TEXT, issue TEXT, at INTEGER)',
  'CREATE INDEX IF NOT EXISTS event_day ON events(day)',
@@ -206,20 +207,67 @@ async function tick(e,now){
  await fund(e,c,s,now);
  if(s.verified)await deliver(e,c,now);
 }
-// The setup password exists only in the Cloudflare secret binding. No anonymous enrollment.
-function validAdmin(s){
- return typeof s==='string' && /^[!-~]{24,128}$/.test(s) && new Set(s).size>=10;
+import {verifyAuthenticationResponse,verifyRegistrationResponse} from '@simplewebauthn/server';
+const baseurl=b=>b64(b).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
+const unurl=s=>bytes(s.replaceAll('-','+').replaceAll('_','/'));
+const fresh=()=>baseurl(crypto.getRandomValues(new Uint8Array(32)));
+const legacy=s=>typeof s==='string'&&/^[!-~]{24,128}$/.test(s)&&new Set(s).size>=10;
+// A public browser may prepare a credential. Only the Cloudflare operator can pin it.
+// The deployment secret contains the pinned verifier and an independent random vault root.
+function paired(e,origin){
+ const raw=e.OWNER_PASSKEY?.trim();
+ if(!raw)return null;
+ const [v,host,id,pk,seed,extra]=raw.split('.');
+ must(v==='v3'&&host&&id&&pk&&seed&&!extra&&/^[\w-]{43}$/.test(seed)&&raw.length<4096,'binding',503);
+ const site=dec.decode(unurl(host));
+ must(!origin||site===origin,'origin',403);
+ return {DB:e.DB,ADMIN_KEY:legacy(e.ADMIN_KEY)?e.ADMIN_KEY:seed,owner:{site,id,pk},sessionKey:raw};
 }
-async function session(e,origin,now,signIn,token){
- const text=expires=>utf.encode('ds2:access:'+origin+':'+expires);
- const k=await hkey(e.ADMIN_KEY);
- if(signIn){
-  must(validAdmin(token)&&await crypto.subtle.verify('HMAC',k,await mac(token,'login-v2'),utf.encode('login-v2')),'access',401);
-  const expires=now+900000;
-  return expires+'.'+b64(await crypto.subtle.sign('HMAC',k,text(expires)));
- }
+async function issueSession(e,origin,now){
+ const expiry=now+900000;
+ return expiry+'.'+b64(await mac(e.sessionKey,'owner:v3:'+origin+':'+expiry));
+}
+async function requireSession(e,origin,now,token){
  const [expiry,sig]=token.split('.');
- must(/^\d{13}\.[a-zA-Z0-9+/]{43}=$/.test(token)&&Number(expiry)>now&&Number(expiry)<=now+900000&&await crypto.subtle.verify('HMAC',k,bytes(sig),text(expiry)),'access',401);
+ must(/^\d{13}\.[a-zA-Z0-9+/]{43}=$/.test(token)&&Number(expiry)>now&&Number(expiry)<=now+900000&&await crypto.subtle.verify('HMAC',await hkey(e.sessionKey),bytes(sig),utf.encode('owner:v3:'+origin+':'+expiry)),'access',401);
+}
+async function passkeys(r,env,now){
+ const u=new URL(r.url),origin=u.origin,path=u.pathname,ctx=paired(env,origin);
+ if(path==='/api/device'){
+  return {paired:!!ctx};
+ }
+ const x=await r.json(),rp=u.hostname;
+ if(path==='/api/enroll'){
+  // This endpoint writes nothing. It cannot log in, set the owner or access merchant data.
+  must(!ctx&&/^[\w-]{43}$/.test(x.challenge),'access',403);
+  let info;
+  try{
+   const v=await verifyRegistrationResponse({response:x.credential,expectedChallenge:x.challenge,expectedOrigin:origin,expectedRPID:rp,requireUserVerification:true,supportedAlgorithmIDs:[-7]});
+   if(v.verified)info=v.registrationInfo.credential;
+  }catch{}
+  must(info&&/^[\w-]+$/.test(info.id)&&info.id.length<1500,'passkey');
+  return {pin:['v3',baseurl(utf.encode(origin)),info.id,baseurl(info.publicKey)].join('.')};
+ }
+ must(ctx,'binding',503);
+ if(path==='/api/challenge'){
+  const nonce=fresh(),expires=now+120000;
+  const challenge=baseurl(await mac(ctx.sessionKey,'passkey:v3:'+origin+':'+nonce+':'+expires));
+  return {nonce,expires,challenge,id:ctx.owner.id};
+ }
+ must(path==='/api/login','route',404);
+ const {nonce,expires,credential}=x;
+ must(/^[\w-]{43}$/.test(nonce)&&Number.isSafeInteger(expires)&&expires>now&&expires<=now+120000&&credential?.id===ctx.owner.id,'access',401);
+ const expectedChallenge=baseurl(await mac(ctx.sessionKey,'passkey:v3:'+origin+':'+nonce+':'+expires));
+ let verified=false;
+ try{
+  const result=await verifyAuthenticationResponse({response:credential,expectedChallenge,expectedOrigin:origin,expectedRPID:rp,credential:{id:ctx.owner.id,publicKey:unurl(ctx.owner.pk),counter:0},requireUserVerification:true});
+  verified=result.verified&&result.authenticationInfo.userVerified;
+ }catch{}
+ must(verified,'access',401);
+ await init(ctx);
+ const [,used]=await ctx.DB.batch([stmt(ctx,'DELETE FROM consumed WHERE expires<=?',now),stmt(ctx,'INSERT OR IGNORE INTO consumed VALUES(?,?)',expectedChallenge,expires)]);
+ must(used.meta.changes===1,'access',401);
+ return {token:await issueSession(ctx,origin,now)};
 }
 async function ping(key,secret){
  const path='/v1/test/ping',ts=String(Math.floor(Date.now()/1000)),nonce=crypto.randomUUID();
@@ -235,13 +283,9 @@ async function ping(key,secret){
 async function admin(r,e,now){
  const path=new URL(r.url).pathname;
  const origin=new URL(r.url).origin;
- if(path==='/api/login'){
-  const {password}=await r.json();
-  return {token:await session(e,origin,now,true,password)};
- }
  const auth=r.headers.get('Authorization')||'';
  must(auth.startsWith('Bearer '),'access',401);
- await session(e,origin,now,false,auth.slice(7));
+ await requireSession(e,origin,now,auth.slice(7));
  await init(e);
  const s=await setting(e),c=s?await config(e,s):null;
  if(c)must(origin===c.origin,'origin',403);
@@ -323,18 +367,25 @@ async function handle(r,e,now=Date.now()){
   must(u.protocol==='https:'||['127.0.0.1','localhost','[::1]'].includes(u.hostname),'https',403);
   if(r.method==='GET'&&u.pathname==='/')return new Response(UI,{headers:{...secure,'content-type':'text/html; charset=UTF-8'}});
   must(r.method==='POST'&&Number(r.headers.get('content-length')||0)<65536,'request');
-  must(validAdmin(e.ADMIN_KEY),'admin_setup',503);
+  const owner=paired(e,u.origin);
   if(['/hooks/checkout','/hooks/claim'].includes(u.pathname)){
-   await init(e);await hook(r,e,await config(e,await setting(e)),u.pathname==='/hooks/claim',now);
+   const backend=owner||(legacy(e.ADMIN_KEY)?e:null);
+   must(backend,'binding',503);
+   await init(backend);await hook(r,backend,await config(backend,await setting(backend)),u.pathname==='/hooks/claim',now);
    return Response.json({ok:true},{headers:secure});
   }
   must(r.headers.get('Origin')===u.origin&&r.headers.get('Content-Type')==='application/json','origin',403);
-  return Response.json(await admin(r,e,now),{headers:secure});
+  if(['/api/device','/api/enroll','/api/challenge','/api/login'].includes(u.pathname))
+   return Response.json(await passkeys(r,e,now),{headers:secure});
+  must(owner,'binding',503);
+  return Response.json(await admin(r,owner,now),{headers:secure});
  }catch(err){
   return Response.json({error:err.safe||'service'},{status:err.status||503,headers:secure});
  }
 }
 export default {
  fetch(r,e){return handle(r,e)},
- async scheduled(ctrl,e){if(validAdmin(e.ADMIN_KEY))await tick(e,Date.now())}
+ async scheduled(ctrl,e){const owner=paired(e);if(owner)await tick(owner,Date.now())}
 };
+
+export {handle,tick,day,units,show};

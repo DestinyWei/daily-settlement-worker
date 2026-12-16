@@ -38,7 +38,7 @@ function form(){
  select('offset',t('固定时差，不切换夏令时','Fixed offset · no DST'),off,c.offset)+select('time',t('结算时间','Daily cutoff run'),Array.from({length:288},(_,i)=>{let z=String(Math.floor(i/12)).padStart(2,'0')+':'+String(i%12*5).padStart(2,'0');return [z,z]}),c.time)+
  field('max',t('每日本金上限 · 超限暂停该批','Daily cap · hold excess batch'),c.max,'text','100')+'</div></section><section><h1>AllScale API</h1><p>'+t('请填写这家店的收款密钥。下一步会用 AllScale 的只读测试接口验证签名，不会创建链接或出款。','Enter your checkout credentials. The next step checks the signature with a read-only AllScale request. No funds move.')+'</p><div class="grid">'+sec('key','Checkout API Key')+sec('secret','Checkout API Secret')+'</div><details id="separate" '+(data.separate?'open':'')+'><summary>'+t('出款另有一组 API 密钥？','Separate payout credentials?')+'</summary><div class="grid">'+sec('payKey','Payout API Key · '+t('选填','optional'))+sec('paySecret','Payout API Secret · '+t('选填','optional'))+'</div></details><div id="checkResult" role="status"></div></section><section><h2>'+t('通知渠道','Notifications')+'</h2>'+select('channel',t('发送方式','Delivery'),channels(),c.channel)+
  '<div id="tg"><p class="box">'+t('通过 @BotFather 创建专用机器人，先给它私发 /start。输入机器人令牌，点击下方按钮匹配私聊，核对收到测试码的账号。','Create a dedicated bot with @BotFather. Send it /start privately, enter its token, then detect your chat and confirm delivery.')+'</p><div class="grid">'+sec('bot','Telegram Bot Token')+field('chat','Private Chat ID',c.chat,'text','',true)+'</div>'+btn('detect',t('识别私聊 ID','Detect private chat'))+'</div>'+
- '<div id="mail"><p class="box">'+t('需要 Brevo 交易邮件权限和已验证发件人。','Requires an approved Brevo transactional sender.')+'</p><div class="grid">'+sec('brevo','Brevo API Key')+field('from',t('已验证发件邮箱','Verified sender'),c.from,'email','',true)+field('to',t('收件邮箱','Recipient'),c.to,'email','',true)+'</div></div><p class="warn">'+t('单渠道只发送领取码。请收藏此管理页，用管理密钥登录打开链接。双渠道会将链接和领取码分开发送。','With one channel, only the code is sent. Bookmark this page and sign in for the link. With two channels the link and code are sent separately.')+'</p><div class="line"><button>'+t('保存并试算','Save in preview mode')+'</button>'+(edit?btn('refresh',t('取消','Cancel')):'')+'</div></section></form>';
+ '<div id="mail"><p class="box">'+t('需要 Brevo 交易邮件权限和已验证发件人。','Requires an approved Brevo transactional sender.')+'</p><div class="grid">'+sec('brevo','Brevo API Key')+field('from',t('已验证发件邮箱','Verified sender'),c.from,'email','',true)+field('to',t('收件邮箱','Recipient'),c.to,'email','',true)+'</div></div><p class="warn">'+t('单渠道只发送领取码。请收藏此管理页，用设备绑定登录打开链接。双渠道会将链接和领取码分开发送。','With one channel, only the code is sent. Bookmark this page and sign in for the link. With two channels the link and code are sent separately.')+'</p><div class="line"><button>'+t('保存并试算','Save in preview mode')+'</button>'+(edit?btn('refresh',t('取消','Cancel')):'')+'</div></section></form>';
 }
 function channel(){const v=$('[name=channel]').value;$('#tg').hidden=!['both','tg'].includes(v);$('#mail').hidden=!['both','mail'].includes(v);for(const n of ['tg','mail'])$('#'+n).querySelectorAll('input').forEach(i=>i.disabled=$('#'+n).hidden)}
 function wizard(){
@@ -89,14 +89,57 @@ function dashboard(){
  '<section><h2>'+t('近 31 个批次','Last 31 batches')+'</h2>'+(d.rows.map(b=>'<div class="item"><div class="line"><small>'+b.day+'</small><b>'+(b.detail==='volume'?'—':b.amount)+' '+c.coin+' · '+(b.qty>500?'500+':b.qty)+'</b><span>'+state[b.status]+'</span>'+btn('ledger:'+b.day,t('对账 CSV','CSV'))+'</div><small>'+esc(issue(b.detail)||b.tx)+'</small>'+(b.notice<0?'<p class="warn">'+t('通知失败 ','Notification failed ')+btn('resend:'+b.day,t('重发','Retry'))+'</p>':'')+'</div>').join('')||'<p>'+t('首次日结后将在这里显示试算结果。','The first daily run will appear here.')+'</p>')+'</section>'+
  (!live?'<section><details><summary>'+t('启用正式出款','Enable live payouts')+'</summary><p class="warn">'+t('仅在通知验证成功、定时任务正常且收到真实有效入账回调后启用。请先核对试算金额、生产权限、手续费、授权及收款地址规则。创建链接即划出资金，收款地址不锁定。','Requires verified notifications, a recent scheduler run and a valid receipt. Check totals, production access, fees and authorization. Creating a link moves funds. The recipient wallet is not locked.')+'</p><form id="arm"><label><input id="ack" type="checkbox" required>'+t('商户已同意人工填址，已核实生产权限和费率。','The merchant accepts manual wallet entry. Permissions and rates are verified.')+'</label><br>'+field('confirm',t('从明天的入账开始。键入','Start with tomorrow’s receipts. Type')+' ENABLE LIVE PAYOUTS')+'<br><button>'+t('启用真实资金操作','Enable live funds movement')+'</button></form></details></section>':'');
 }
+let mode='checking',pin='';
+const asURL=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
+const asBytes=s=>Uint8Array.from(atob(s.replaceAll('-','+').replaceAll('_','/')),v=>v.charCodeAt(0));
+function loginView(){
+ let inner='';
+ if(mode==='checking')inner='<p>'+t('正在检查设备绑定…','Checking device setup…')+'</p>';
+ else if(mode==='paired')inner='<p>'+t('使用这台设备的指纹、面容或系统解锁。','Sign in with your fingerprint, face or device lock.')+'</p>'+btn('signin',t('使用通行密钥登录','Sign in with a passkey'),true);
+ else if(mode==='first')inner='<p>'+t('首次使用需要在 Cloudflare 确认一次。以后只需指纹、面容或系统解锁。','Approve this device once in Cloudflare. Then use your device lock to sign in.')+'</p><div class="box"><small>'+t('确认这是你部署的地址','Check your deployed address')+'</small><b>'+esc(location.host)+'</b></div>'+btn('createDevice',t('创建通行密钥','Create a passkey'),true)+btn('recheck',t('已在 Cloudflare 绑定','Already approved in Cloudflare'));
+ else if(mode==='approve')inner='<p>'+t('在当前 Worker 的 Cloudflare 设置里确认这台设备。','Approve this device in your Worker’s Cloudflare settings.')+'</p><div class="box"><b>Settings → Runtime variables and secrets → Add</b><br>Type　<code>Secret</code><br>Name　<code>OWNER_PASSKEY</code></div><p>'+t('点下方复制，把内容粘贴到 Value，保存在密码管理器中，再点 Deploy。原有 ADMIN_KEY 请保持不变。','Copy the value below, save it in a password manager and paste it into Value. Click Deploy. Keep the original ADMIN_KEY unchanged.')+'</p>'+btn('copyDevice',t('复制设备绑定值','Copy device binding'),true)+'<small>'+t('只使用你在此页生成的值。不要转发或使用他人提供的值。','Use only the value you created here. Never share it or use a value someone sends you.')+'</small>'+btn('recheck',t('已部署，继续登录','Deployed · continue'));
+ else inner='<p>'+t('无法读取设备设置。请检查 Cloudflare 中的 OWNER_PASSKEY 和访问域名。','Check the OWNER_PASSKEY binding and Worker hostname.')+'</p>'+btn('recheck',t('重试','Retry'));
+ return '<section class="login"><span class="tag">'+t('运营入口','OPERATOR ACCESS')+'</span><h1>'+t('每日结算助手','Daily settlement')+'</h1>'+inner+'</section>';
+}
+async function checkDevice(){
+ try{const v=await api('device');mode=v.paired?'paired':pin?'approve':'first';if(v.paired)pin=''}catch{mode='error'}
+ render();
+}
+function jsonCred(c){
+ if(!c)throw Error('passkey');
+ const response={};
+ for(const attr of ['clientDataJSON','attestationObject','authenticatorData','signature','userHandle'])if(c.response[attr])response[attr]=asURL(c.response[attr]);
+ return {id:c.id,rawId:asURL(c.rawId),type:c.type,response,clientExtensionResults:{}};
+}
+async function deviceAction(a){
+ if(a==='copyDevice'){await navigator.clipboard.writeText(pin);toast(t('已复制，请在 Cloudflare 安全保存','Copied. Save securely in Cloudflare.'));return}
+ if(a==='recheck'){await checkDevice();if(mode==='approve')toast(t('尚未生效，请核对后再试','Not active yet. Check and retry.'));return}
+ if(!window.PublicKeyCredential||!window.isSecureContext)throw Error('noSupport');
+ if(a==='createDevice'){
+  const challenge=crypto.getRandomValues(new Uint8Array(32));
+  const credential=await navigator.credentials.create({publicKey:{
+   challenge,rp:{name:'Daily Settlement',id:location.hostname},
+   user:{id:crypto.getRandomValues(new Uint8Array(32)),name:'Owner · '+location.hostname,displayName:'Daily Settlement'},
+   pubKeyCredParams:[{type:'public-key',alg:-7}],attestation:'none',timeout:120000,
+   authenticatorSelection:{residentKey:'preferred',userVerification:'required'}
+  }});
+  const result=await api('enroll',{challenge:asURL(challenge),credential:jsonCred(credential)});
+  pin=result.pin+'.'+asURL(crypto.getRandomValues(new Uint8Array(32)));mode='approve';render();return;
+ }
+ const opts=await api('challenge');
+ const c=await navigator.credentials.get({publicKey:{challenge:asBytes(opts.challenge),rpId:location.hostname,allowCredentials:[{id:asBytes(opts.id),type:'public-key'}],userVerification:'required',timeout:110000}});
+ const j=await api('login',{nonce:opts.nonce,expires:opts.expires,credential:jsonCred(c)});
+ key=j.token;step=0;touch();await load();
+}
+
 function render(){
  document.documentElement.lang=zh?'zh-CN':'en';
  $('#nav').innerHTML=btn('lang',t('English','中文'))+(data?btn('logout',t('退出','Sign out')):'');
  $('footer').textContent=t('仅限授权操作人使用。暂停只阻止后续创建，无法撤回在途资金。','For authorized operators only. Pausing stops future creation. It cannot recall funds already in flight.');
- $('main').innerHTML=!data?'<section class="login"><span class="tag">'+t('运营入口','OPERATOR ACCESS')+'</span><h1>'+t('每日结算助手','Daily settlement')+'</h1><p>'+t('请使用部署时在 Cloudflare 填写的 ADMIN_KEY 登录。','Use the ADMIN_KEY you saved on the Cloudflare deployment screen.')+'</p><form id="login">'+field('pass',t('管理密码','Admin password'),'','password')+'<button>'+t('继续','Continue')+' →</button></form></section>':edit||data.setup?form():dashboard();
+ $('main').innerHTML=!data?loginView():edit||data.setup?form():dashboard();
  if($('#config')){$('[name=channel]').onchange=channel;channel();drawStep=wizard()}
 }
-const errors={admin_setup:['请在 Cloudflare 部署页填写 ADMIN_KEY，使用 32 位随机密码。','Set ADMIN_KEY to a random 32-character password in Cloudflare.'],keys:['请检查 API Key 与 Secret 是否成对填写','Enter both the API Key and Secret.'],limit:['请输入大于 0、不超过 10000 的本金上限','Enter a cap above 0 and up to 10000.'],amount:['请输入普通十进制金额','Use decimal amounts.'],keys_locked:['请保留原店铺密钥标识，更换前须迁移账本','API key IDs locked. Migrate the ledger to change stores.'],access:['密钥不正确','Incorrect key'],service:['服务异常，请检查 D1 和管理密钥','Check D1 and the admin key'],preflight:['需要验证通知、定时心跳、有效入账及启用确认词','Check verification, scheduler, receipt and confirmation phrase'],pending:['有在途或待领批次，请先核账','Resolve pending batches first'],ledger_locked:['店铺、链、币种、时差已锁定','Ledger identity is locked'],delivery:['发送失败，请检查渠道权限和地址','Delivery failed. Check provider and recipient.'],code:['测试码无效或过期','Invalid or expired test code'],wait:['请稍后重试','Please retry later'],chat:['请重新私发 /start 并检查机器人令牌','Send /start privately again and check the bot token.']};
+const errors={binding:['请先在 Cloudflare 绑定自己的通行密钥','Approve your device in Cloudflare first'],noSupport:['请使用支持通行密钥的浏览器并通过 HTTPS 打开','Use a passkey-capable browser over HTTPS'],passkey:['验证未完成，请重试','Verification did not finish. Please retry.'],keys:['请检查 API Key 与 Secret 是否成对填写','Enter both the API Key and Secret.'],limit:['请输入大于 0、不超过 10000 的本金上限','Enter a cap above 0 and up to 10000.'],amount:['请输入普通十进制金额','Use decimal amounts.'],keys_locked:['请保留原店铺密钥标识，更换前须迁移账本','API key IDs locked. Migrate the ledger to change stores.'],access:['通行密钥验证失败，请重试','Passkey check failed. Retry'],service:['服务异常，请检查 D1 和设备绑定','Check D1 and the device binding'],preflight:['需要验证通知、定时心跳、有效入账及启用确认词','Check verification, scheduler, receipt and confirmation phrase'],pending:['有在途或待领批次，请先核账','Resolve pending batches first'],ledger_locked:['店铺、链、币种、时差已锁定','Ledger identity is locked'],delivery:['发送失败，请检查渠道权限和地址','Delivery failed. Check provider and recipient.'],code:['测试码无效或过期','Invalid or expired test code'],wait:['请稍后重试','Please retry later'],chat:['请重新私发 /start 并检查机器人令牌','Send /start privately again and check the bot token.']};
 async function task(fn){
  const b=[...document.querySelectorAll('button')];b.forEach(i=>i.disabled=true);
  try{await fn()}catch(e){toast(errors[e.message]?t(...errors[e.message]):t('请检查 ','Check ')+e.message)}finally{b.forEach(i=>i.disabled=false)}
@@ -108,9 +151,6 @@ window.addEventListener('pagehide',()=>{key='';data=null;edit=false;render()});
 document.addEventListener('submit',ev=>{
  ev.preventDefault();const f=ev.target,x=Object.fromEntries(new FormData(f));
  task(async()=>{
-  if(f.id==='login'){
-   const j=await api('login',{password:x.pass.trim()});key=j.token;step=0;f.reset();touch();await load();return
-  }
   if(f.id==='config'){if(step!==2)return;if(!x.name?.trim())x.name=x.store}
   x.rev=data.rev;
   await api(({arm:'start',config:'save',verify:'verify'})[f.id],x);await load();window.scrollTo(0,0);toast(t('已更新','Updated'));
@@ -120,6 +160,9 @@ document.addEventListener('click',ev=>{
  const b=ev.target.closest('[data-action]');if(!b)return;
  const [a,v]=b.dataset.action.split(':');
  task(async()=>{
+ if(['signin','createDevice','copyDevice','recheck'].includes(a)){
+  try{await deviceAction(a)}catch(err){if(err.name==='NotAllowedError')throw Error('passkey');throw err}return
+ }
  if(a==='lang'){zh=!zh;let vals=$('#config')?new FormData($('#config')):null;render();if(vals){for(let [k,z] of vals)$('#config').elements[k].value=z;channel();drawStep()}return}
  if(a==='logout'){key='';data=null;edit=false;render();return}
  if(a==='edit'||a==='delivery'){edit=true;step=a==='delivery'?2:0;render();if(step===2){$('[name=channel]').value='tg';channel();drawStep()}window.scrollTo(0,0);return}
@@ -158,5 +201,5 @@ document.addEventListener('click',ev=>{
  await load();
  });
 });
-render();
+render();checkDevice();
 </script></html>

@@ -1,7 +1,7 @@
 {
   "name": "daily-settlement-worker",
   "private": true,
-  "version": "2.0.0",
+  "version": "3.0.0",
   "type": "module",
   "scripts": {
     "test": "node --test test/*.test.js",
@@ -12,16 +12,17 @@
     "pretest": "node build.mjs"
   },
   "devDependencies": {
-    "wrangler": "4.92.0"
+    "wrangler": "4.92.0",
+    "esbuild": "0.27.7"
   },
   "cloudflare": {
     "bindings": {
-      "ADMIN_KEY": {
-        "description": "Choose a **new random 32-character password** using a password manager. Save for sign-in. Do not enter payment credentials here. 请在此设置并保存独立随机管理密码，切勿填写支付密钥。"
-      },
       "DB": {
         "description": "A new private ledger will be created automatically. Keep the default. 保留默认值，自动创建独立账本。"
       }
     }
+  },
+  "dependencies": {
+    "@simplewebauthn/server": "13.3.3"
   }
 }

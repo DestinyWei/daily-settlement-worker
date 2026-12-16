@@ -13,10 +13,14 @@ An independent, single-store tool for reviewing AllScale checkout receipts and p
 3. On your own HTTPS URL click **Create a passkey**. Complete the device prompt. Copy the device binding value, save a backup in a password manager, then open your own Cloudflare Worker → **Settings → Runtime variables and secrets → Add**. Choose **Secret**, name it `OWNER_PASSKEY`, paste the binding value and click **Deploy**. Only approve a value you personally created on this Worker. Never use one supplied by another person or a link. The device’s private key stays with your authenticator.
 4. Return to your bookmarked site, click **Already approved in Cloudflare** or refresh and sign in using your device. The public registration page cannot claim your site. Cloudflare account access is required to authorize the credential. Sessions expire after 15 minutes.
 5. Enter your checkout credentials and any separate payout credentials. **Verify & continue** signs a read-only [AllScale ping](https://developer.allscale.io/api-reference/test-routes). This checks signatures, not live payout rights.
-6. Enter your payout store ID, network, asset and daily principal cap. Check your UTC offset and settlement time. You can leave notifications for later and save in preview mode. Store, API key IDs, origin, network, asset and UTC offset are locked on save.
+6. Confirm the network, asset, fixed UTC offset and settlement time. The name is optional. You can defer notifications and save in preview mode. API key IDs, origin, network, asset and UTC offset lock on first save.
 7. In **Connection checks**, copy the setup request and provide it to your authorized account contact to register both signed webhook URLs. Do not replace an existing merchant webhook. If the store cannot send both callbacks independently, resolve this before using the tool. Compare daily CSV exports with the platform ledger for at least one full day.
 
+**Store matching.** The payout API key selects the store. The documented ping has no store ID. The first signed [Claim Link callback](https://developer.allscale.io/webhooks/claim-link-webhook) matching a recorded reference, link, amount and asset pins the store ID. Later mismatches are rejected. Existing ledgers keep their original store and reference format. Before enabling live mode, confirm which store owns the credentials. Automatic binding happens after funding and cannot verify your intended store in advance.
+
 ## Delivery and activation
+
+- Confirm the local daily principal cap at activation. It defaults to 10,000 units of the selected token for new operators and retains any saved lower cap. This does not query or change the separate [AllScale signing policy](https://developer.allscale.io/api-reference/claim-links/create-auto-payout). A total above the local cap holds the whole batch.
 
 - For Telegram, create a dedicated bot with @BotFather, send it /start privately and use **Detect private chat** within 15 minutes. Email requires an approved Brevo transactional sender. Send and verify the test code. For both channels enter the email code followed by the Telegram code.
 - A single channel sends only the claim code. Open the funded link from your bookmarked dashboard. With both channels the link is emailed and the code arrives on Telegram. Check the full address, network and amount before submitting a claim.
@@ -39,9 +43,9 @@ Preserve your hostname, database, original OWNER_PASSKEY and any existing ADMIN_
 2. 直接点 Deploy，无需管理密码。点击 Visit 进入自己的固定网址。如果看不到访问地址，请检查 Domains → Production。绑定后不要更换域名。
 3. 点“创建通行密钥”，用指纹、面容或系统解锁确认。点击“复制设备绑定值”，在密码管理器中做好备份。回到同一个 Cloudflare Worker → Settings → Runtime variables and secrets → Add，类型选 Secret，名称为 `OWNER_PASSKEY`，将绑定值粘贴到 Value 后点 Deploy。只使用自己在该页面生成的值，不能转发或使用别人给你的值。
 4. 返回应用刷新，点“使用通行密钥登录”。首次确认后日常登录无需输入密码，每次会话有效 15 分钟。设备私钥由通行密钥提供方保管。请使用可同步和恢复的通行密钥，妥善备份绑定值。绑定值中含数据加密所需的随机密钥。旧版升级时保留原有 ADMIN_KEY，禁止直接覆盖原密钥或绑定值。升级前请暂停已有正式任务并核账，设备绑定后原计划可能恢复。
-5. 在自己部署的网页中填写收款及出款密钥，核对店铺 ID、币种、网络、时区、时间和限额。首次保存后店铺、密钥 ID、域名、币种、网络和时差会锁定。
+5. 填写收款密钥，出款使用独立密钥时再填写出款密钥。确认币种、网络、时差和结算时间，名称选填。首次保存后密钥 ID、域名、币种、网络和时差会锁定。出款密钥决定店铺。首条签名、批次、链接、金额和币种均匹配的出款回调会自动绑定店铺 ID，旧账本保留原绑定。首笔出款前请先确认密钥所属店铺。
 6. 在连接检查中复制给 AllScale 的英文说明，登记收款和领取回调。已有回调时先确认支持并行投递，切勿覆盖。按回调到达日汇总实收净额，无法发现完全漏发的订单。至少核对一个完整日的 CSV 及平台账单。
-7. 正式启用前验证通知、权限、限额、费率、余额及出口 IP 要求。创建链接会立即划出资金，仍需人工核对并输入地址。领取码无法锁定收款钱包。若商户必须锁址，请仅使用试算。周一启用将从周二入账开始统计，周三首次正式执行。暂停无法撤回在途资金。异常、超额、每日超过 500 笔或错过窗口的批次需人工处理。禁止重复部署处理同一商户账本。
+7. 正式启用时确认本地每日本金上限。新用户默认 10,000 个所选币种，可调低，超限暂停整批。已有上限保持不变。另行核实平台授权额度、通知、权限、费率、余额及出口 IP 要求。创建链接会立即划出资金，仍需人工核对并输入地址。领取码无法锁定收款钱包。若商户必须锁址，请仅使用试算。周一启用将从周二入账开始统计，周三首次正式执行。暂停无法撤回在途资金。异常、超额、每日超过 500 笔或错过窗口的批次需人工处理。禁止重复部署处理同一商户账本。
 
 ## Development
 

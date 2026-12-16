@@ -35,6 +35,7 @@ async function init(e){
  await e.DB.batch([
  'CREATE TABLE IF NOT EXISTS consumed(challenge TEXT PRIMARY KEY, expires INTEGER)',
  'CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY, vault TEXT, start TEXT, verified INTEGER DEFAULT 0, challenge TEXT, expires INTEGER, tries INTEGER DEFAULT 0, sent INTEGER DEFAULT 0, rev INTEGER DEFAULT 0, tick INTEGER DEFAULT 0)',
+ 'CREATE TABLE IF NOT EXISTS payout_store(id INTEGER PRIMARY KEY CHECK(id=1), vault TEXT NOT NULL)',
  'CREATE TABLE IF NOT EXISTS events(wid TEXT PRIMARY KEY, nonce TEXT UNIQUE, tx TEXT UNIQUE, day TEXT, amount TEXT, issue TEXT, at INTEGER)',
  'CREATE INDEX IF NOT EXISTS event_day ON events(day)',
  'CREATE TABLE IF NOT EXISTS batches(day TEXT PRIMARY KEY, ref TEXT UNIQUE, amount TEXT, qty INTEGER, status TEXT, detail TEXT, link TEXT, url TEXT, tx TEXT, created INTEGER, notice INTEGER DEFAULT 0, due INTEGER DEFAULT 0, attempts INTEGER DEFAULT 0, reminder INTEGER DEFAULT 0, tries INTEGER DEFAULT 0, lease INTEGER DEFAULT 0)',
@@ -47,18 +48,35 @@ async function init(e){
 }
 const setting=e=>one(e,'SELECT * FROM settings WHERE id=1');
 async function config(e,s){must(s,'setup',409);return seal(e,s.vault,'settings',true)}
+// Existing ledgers retain the original store ID and reference namespace.
+// New ledgers learn it only from the authenticated callback for a known payout.
+async function payoutStore(e,c){
+ if(c.store)return c.store;
+ const row=await one(e,'SELECT vault FROM payout_store WHERE id=1');
+ return row?seal(e,row.vault,'payout-store',true):null;
+}
+async function matchStore(e,c,value){
+ if(!c.store){
+  // First writer wins even when different callbacks arrive concurrently.
+  await run(e,'INSERT OR IGNORE INTO payout_store(id,vault) VALUES(1,?)',await seal(e,value,'payout-store'));
+ }
+ must(await payoutStore(e,c)===value,'claim',409);
+}
 const email=x=>/^[^\s@<>]+@[^\s@<>]+\.[a-z0-9]+$/i.test(x);
 function validate(x,old){
  let c={};
- for(let k of ['name','store','coin','time','max','key','secret','payKey','paySecret','to','from','brevo','bot','chat','channel']){
+ for(let k of ['name','coin','time','key','secret','payKey','paySecret','to','from','brevo','bot','chat','channel']){
   c[k]=String(x[k]??'').trim();must(c[k].length<=512&&!/[\r\n]/.test(c[k]),k);
   if(old&&['key','secret','payKey','paySecret','brevo','bot'].includes(k)&&!c[k])c[k]=old[k];
  }
  c.chain=Number(x.chain);c.offset=Number(x.offset);
- must(c.name&&c.name.length<=50&&/^[\w.-]{1,80}$/.test(c.store),'store');
+ must(!x.store||x.store===old?.store,'ledger_locked',409);
+ c.store=old?.store||'';
+ c.name=c.name||'Daily Settlement';
+ must(c.name.length<=50,'name');
  must(networks[c.chain]&&['USDT','USDC'].includes(c.coin),'network');
  must(/^([01]\d|2[0-3]):[0-5][05]$/.test(c.time)&&Number.isInteger(c.offset)&&c.offset>=-720&&c.offset<=840&&c.offset%15===0,'time');
- must(units(c.max)>0n&&units(c.max)<=units('10000'),'limit');
+ c.max=old?.max||''; // Preview never grants a payout limit.
  must(c.key&&c.secret&&!!c.payKey===!!c.paySecret,'keys');
  must(['later','mail','tg','both'].includes(c.channel),'channel');
  if(['mail','both'].includes(c.channel))must(c.brevo&&email(c.from)&&email(c.to),'email');
@@ -104,9 +122,11 @@ async function hook(r,e,c,claim,now){
  if(claim){
   if(!['claimed','cancelled','expired'].includes(x.event)||!x.reference_id?.startsWith('ds1-'))return;
   const tx=x.event==='claimed'?x.claim_tx_hash:x.refund_tx_hash;
-  must(x.store_id===c.store&&id(x.claim_link_id)&&x.token_symbol===c.coin&&/^0x[a-f0-9]{64}$/i.test(tx),'claim');
+  must(id(x.store_id)&&x.batch_id==null&&id(x.claim_link_id)&&x.token_symbol===c.coin&&/^0x[a-f0-9]{64}$/i.test(tx),'claim');
   const amount=show(units(x.amount));
-  must(await one(e,'SELECT 1 FROM batches WHERE ref=? AND amount=? AND (link IS NULL OR link=?)',x.reference_id,amount,x.claim_link_id),'batch',409);
+  // Reject early deliveries for retry until the create response confirms the link.
+  must(await one(e,"SELECT 1 FROM batches WHERE ref=? AND amount=? AND link=? AND status IN ('ready','claimed','expired','cancelled')",x.reference_id,amount,x.claim_link_id),'batch',409);
+  await matchStore(e,c,x.store_id);
   await e.DB.batch([
    stmt(e,'INSERT OR IGNORE INTO claims VALUES(?,?,?,?,?,?,?,?)',wid,nonce,x.reference_id,x.claim_link_id,amount,x.event,tx,now),
    stmt(e,`UPDATE batches SET status=?,tx=?,url=NULL,notice=0,due=?,attempts=0 WHERE ref=? AND link=? AND status='ready' AND EXISTS (SELECT 1 FROM claims WHERE wid=? AND nonce=?)`,x.event,tx,now,x.reference_id,x.claim_link_id,wid,nonce)
@@ -143,15 +163,21 @@ async function aggregate(e,d){
  const total=rows.length>500?'0':show(rows.reduce((sum,r)=>sum+units(r.amount),0n));
  return {qty:rows.length,total,issue:rows.length>500?'volume':rows.find(r=>r.issue)?.issue||''};
 }
+const CAP_CEILING='10000';
+function validCap(v){
+ try{return units(v)>0n&&units(v)<=units(CAP_CEILING)}catch{return false}
+}
 async function closeDay(e,c,s,d,now){
  if(await one(e,'SELECT 1 FROM batches WHERE day=?',d))return;
  const a=await aggregate(e,d);
  const live=s.start&&s.start<=d;
  let issue=a.issue;
- if(!issue&&units(a.total)>units(c.max))issue='limit';
+ if(!issue&&(live||c.max)&&(!validCap(c.max)||units(a.total)>units(c.max)))issue='limit';
  if(!issue&&c.chain!==56&&units(a.total)%1000000000000n)issue='precision';
  let status=issue?'review':!a.qty?'empty':live?'queued':'preview';
- const ref='ds1-'+c.store+'-'+c.chain+'-'+c.coin+'-'+d;
+ // AllScale scopes reference IDs to the authenticating store. Never switch
+ // namespace after learning the ID or incorporate any API key into the reference.
+ const ref='ds1-'+(c.store||'auto')+'-'+c.chain+'-'+c.coin+'-'+d;
  await run(e,`INSERT OR IGNORE INTO batches(day,ref,amount,qty,status,detail,created,due)
  SELECT ?,?,?,?,?,?,?,? FROM settings WHERE id=1 AND rev=? AND
  (?=501 OR (SELECT COUNT(*) FROM events WHERE day=?)=?)`,d,ref,a.total,a.qty,status,issue,now,['empty','queued'].includes(status)?0:now,s.rev,a.qty,d,a.qty);
@@ -160,7 +186,7 @@ async function fund(e,c,s,now){
  const b=await one(e,"SELECT * FROM batches WHERE status='queued' AND lease<=? ORDER BY day LIMIT 1",now);
  if(!b)return;
  // Never back-pay a paused, incomplete or stale day. Resume on the next full day only.
- if(!c.origin.startsWith('https://')||!s.start||s.start>b.day||b.day!==day(c,now-86400000)||b.tries>=3||units(b.amount)>units(c.max)){
+ if(!c.origin.startsWith('https://')||!s.start||s.start>b.day||b.day!==day(c,now-86400000)||b.tries>=3||!validCap(c.max)||units(b.amount)>units(c.max)){
   await run(e,"UPDATE batches SET status='review',detail='paused/stale',due=? WHERE day=? AND status='queued' AND lease<=?",now,b.day,now);return;
  }
  const lock=await run(e,`UPDATE batches SET lease=?,tries=tries+1 WHERE day=? AND status='queued' AND lease<=?
@@ -311,7 +337,8 @@ async function admin(r,e,now){
  if(path==='/api/state'){
   if(!s)return {setup:true};
   const {key,secret,payKey,paySecret,brevo,bot,...safe}=c;
-  return {settings:safe,separate:!!payKey,hasReceipt:!!await one(e,"SELECT 1 FROM events WHERE issue='' LIMIT 1"),start:s.start,verified:s.verified,tick:s.tick,rev:s.rev,now,
+  safe.store=await payoutStore(e,c);
+  return {settings:safe,capCeiling:CAP_CEILING,separate:!!payKey,hasReceipt:!!await one(e,"SELECT 1 FROM events WHERE issue='' LIMIT 1"),start:s.start,verified:s.verified,tick:s.tick,rev:s.rev,now,
    current:await aggregate(e,day(c,now)),today:day(c,now),
    rows:await all(e,'SELECT day,amount,qty,status,detail,notice,tx FROM batches ORDER BY day DESC LIMIT 31'),
    pending:await all(e,"SELECT day,amount,notice FROM batches WHERE status='ready' ORDER BY day DESC LIMIT 50"),
@@ -346,7 +373,10 @@ async function admin(r,e,now){
  }else if(path==='/api/start'){
   must(origin.startsWith('https://'),'https',403);
   must(c.channel!=='later'&&x.confirm==='ENABLE LIVE PAYOUTS'&&s.verified&&!s.start&&s.tick>now-1200000&&s.tick>0&&await one(e,"SELECT 1 FROM events WHERE issue=''"),'preflight',409);
-  const changed=await run(e,'UPDATE settings SET start=?,rev=rev+1 WHERE id=1 AND verified=1 AND rev=? AND start IS NULL',day(c,now+86400000),x.rev);
+  const max=typeof x.max==='string'?x.max.trim():'';
+  must(validCap(max),'limit');
+  const vault=await seal(e,{...c,max},'settings');
+  const changed=await run(e,'UPDATE settings SET start=?,vault=?,rev=rev+1 WHERE id=1 AND verified=1 AND rev=? AND start IS NULL',day(c,now+86400000),vault,x.rev);
   must(changed.meta.changes,'stale',409);
  }else if(path==='/api/pause'){
   await run(e,'UPDATE settings SET start=NULL,rev=rev+1 WHERE id=1');

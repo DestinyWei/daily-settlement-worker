@@ -13,7 +13,7 @@ function mockD1(){
  batch(stmts){db.exec('BEGIN');try{const rows=stmts.map(v=>v.run());db.exec('COMMIT');return rows}catch(err){db.exec('ROLLBACK');throw err}}
  };
 }
-const base='https://example.test', conf={name:'Sample',store:'store_1',chain:56,coin:'USDT',time:'00:05',offset:480,max:'100',key:'in',secret:'demo-secret',payKey:'out',paySecret:'payout-secret',bot:'12345:fake_token_for_test',chat:'1234567',channel:'both',brevo:'email-fake',from:'sender@example.com',to:'recipient@example.com'};
+const base='https://example.test', conf={name:'Sample',chain:56,coin:'USDT',time:'00:05',offset:480,max:'100',key:'in',secret:'demo-secret',payKey:'out',paySecret:'payout-secret',bot:'12345:fake_token_for_test',chat:'1234567',channel:'both',brevo:'email-fake',from:'sender@example.com',to:'recipient@example.com'};
 const hash=s=>createHash('sha256').update(s).digest('hex'),sign=(s,v)=>'v1='+createHmac('sha256',s).update(v).digest('base64');
 function setup(){
  const owner=device(base);let e={DB:mockD1(),ADMIN_KEY:randomUUID(),OWNER_PASSKEY:owner.pin},now=Date.parse('2026-06-09T01:05:00Z');
@@ -37,7 +37,7 @@ function setup(){
   let answer=(f.mail[0]?.textContent?.split(' ')[2]||'')+(f.tg[0]?.text.match(/code: (\w+)/)?.[1]||'');
   await f.api('verify',{code:answer});
   await f.tick();assert.equal(await f.hook(),200);
-  const s=await f.api('state');await f.api('start',{confirm:'ENABLE LIVE PAYOUTS',rev:s.rev});
+  const s=await f.api('state');await f.api('start',{max:conf.max,confirm:'ENABLE LIVE PAYOUTS',rev:s.rev});
   f.advance(86400000);await f.tick();assert.equal(f.calls.length,0);
  }
  };
@@ -89,7 +89,7 @@ test('live → duplicate checkout → concurrent cron → link and code → sign
  const state=await f.api('state'),d=state.rows[0].day;
  assert(!JSON.stringify(state).includes('fake-demo-url'));
  assert((await f.api('open',{day:d})).url.endsWith('fake-demo-url'));
- const body={store_id:conf.store,token_symbol:'USDT',claim_link_id:'link1',reference_id:p.reference_id,amount:p.amount,event:'claimed',claim_tx_hash:'0x'+'f'.repeat(64)};
+ const body={store_id:'store_1',token_symbol:'USDT',claim_link_id:'link1',reference_id:p.reference_id,amount:p.amount,event:'claimed',claim_tx_hash:'0x'+'f'.repeat(64)};
  assert.equal(await f.hook({...body,amount:'1'},true),409);
  assert.equal(await f.hook(body,true),200);await f.tick();assert.equal((await f.api('state')).rows[0].status,'claimed');await f.api('open',{day:d},409);
  assert(f.mail.at(-1).textContent.includes(body.claim_tx_hash));
@@ -122,7 +122,7 @@ test('ledger export, notification reminder, confirmed refund never re-issues',as
  const ledger=await f.api('ledger',{day:d});assert.equal(ledger.items[0].tx,'test-1');assert.equal(ledger.items[0].amount,'1.000001');
  const old=f.tg.length;f.advance(7200000);await f.tick();assert.equal(f.tg.length,old+1);
  const p=f.calls[0];
- assert.equal(await f.hook({store_id:conf.store,token_symbol:conf.coin,amount:p.amount,claim_link_id:'link1',reference_id:p.reference_id,event:'expired',refund_tx_hash:'0x'+'4'.repeat(64)},true),200);
+ assert.equal(await f.hook({store_id:'store_1',token_symbol:conf.coin,amount:p.amount,claim_link_id:'link1',reference_id:p.reference_id,event:'expired',refund_tx_hash:'0x'+'4'.repeat(64)},true),200);
  await f.tick();assert.equal(f.calls.length,1);assert.equal((await f.api('state')).pending.length,0);assert.equal((await f.api('state')).rows[0].status,'expired');
 });
 test('late callback arrives after midnight, missed day never back-paid',async()=>{
@@ -156,4 +156,83 @@ test('preview works before choosing a notification service',async()=>{
  assert.equal((await f.api('state')).rows[0].status,'preview');
  await f.api('test',{},409);await f.api('start',{confirm:'ENABLE LIVE PAYOUTS',rev:0},409);
  assert.equal(f.calls.length+f.mail.length+f.tg.length,0);
+});
+test('signed first callback pins only a known link, retains key scope across edits and later dates',async()=>{
+ const f=setup();
+ await f.api('save',{...conf,store:'untrusted'},409);
+ await f.arm();await f.hook();f.advance(86400000);await f.tick();
+ const p=f.calls[0];
+ assert.match(p.reference_id,/^ds1-auto-56-USDT-/);
+ const body={store_id:'merchant-A',token_symbol:'USDT',claim_link_id:'link1',reference_id:p.reference_id,amount:p.amount,event:'claimed',claim_tx_hash:'0x'+'7'.repeat(64)};
+ assert.equal(await f.hook(body,true,true),401);
+ for(const bad of [{store_id:null},{batch_id:'batch'},{amount:'0.5'},{token_symbol:'USDC'},{claim_link_id:'other'},{reference_id:'ds1-unknown'}]){
+  assert.notEqual(await f.hook({...body,...bad},true),200);
+ }
+ assert.equal((await f.api('state')).settings.store,null);
+ const db=f.e.DB.db;
+ db.exec("UPDATE batches SET link=NULL,status='queued' WHERE link='link1'");
+ assert.equal(await f.hook(body,true),409);
+ assert.equal((await f.api('state')).settings.store,null);
+ db.exec("UPDATE batches SET link='link1',status='ready' WHERE status='queued'");
+ assert.equal(await f.hook(body,true),200);
+ assert.equal((await f.api('state')).settings.store,'merchant-A');
+ assert(!db.prepare('SELECT vault FROM payout_store').get().vault.includes('merchant-A'));
+ await f.hook();f.advance(86400000);await f.tick();
+ const p2=f.calls[1];assert.match(p2.reference_id,/^ds1-auto-56-USDT-/);
+ assert.equal(await f.hook({...body,reference_id:p2.reference_id,store_id:'merchant-B'},true),409);
+ assert.equal((await f.api('state')).rows[0].status,'ready');
+ assert.equal(await f.hook({...body,reference_id:p2.reference_id},true),200);
+ await f.api('pause');
+ const s=await f.api('state');
+ await f.api('save',{...conf,rev:s.rev,name:'New name'});
+ assert.equal((await f.api('state')).settings.store,'merchant-A');
+});
+test('concurrent conflicting first callbacks may only bind one store',async()=>{
+ const f=setup();await f.arm();await f.hook();f.advance(86400000);await f.tick();
+ const p=f.calls[0],body={token_symbol:'USDT',claim_link_id:'link1',reference_id:p.reference_id,amount:p.amount,event:'claimed',claim_tx_hash:'0x'+'6'.repeat(64)};
+ const status=await Promise.all(['one','two'].map(store_id=>f.hook({...body,store_id},true)));
+ assert.deepEqual(status.slice().sort(),[200,409]);
+ assert.equal((await f.api('state')).settings.store,['one','two'][status.indexOf(200)]);
+});
+test('existing encrypted manual store stays locked and keeps legacy reference format',async()=>{
+ const f=setup();await f.api('save',conf);
+ const db=f.e.DB.db;
+ // Emulate the persisted v3 settings from before automatic binding.
+ const key=await crypto.subtle.importKey('raw',createHmac('sha256',f.e.ADMIN_KEY).update('settlement-v1:vault').digest(),'AES-GCM',false,['encrypt']);
+ const iv=crypto.getRandomValues(new Uint8Array(12));
+ const vault=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:Buffer.from('settings')},key,Buffer.from(JSON.stringify({...conf,store:'legacy_123',origin:base})));
+ db.prepare('UPDATE settings SET vault=?').run(Buffer.from(iv).toString('base64')+'.'+Buffer.from(vault).toString('base64'));
+ await f.api('save',{...conf,rev:0});
+ assert.equal((await f.api('state')).settings.store,'legacy_123');
+ assert.equal((await f.api('state')).settings.max,'100');
+ await f.hook();f.advance(86400000);await f.tick();
+ const b=db.prepare("SELECT * FROM batches WHERE status='preview'").get();
+ assert.match(b.ref,/^ds1-legacy_123-56-USDT-/);
+ db.exec("UPDATE batches SET status='ready',link='link1'");
+ const body={store_id:'wrong',token_symbol:'USDT',claim_link_id:'link1',reference_id:b.ref,amount:b.amount,event:'claimed',claim_tx_hash:'0x'+'7'.repeat(64)};
+ assert.equal(await f.hook(body,true),409);
+ assert.equal(await f.hook({...body,store_id:'legacy_123'},true),200);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM payout_store').get().n,0);
+});
+test('preview omits store and cap; live requires an explicit bounded amount even on resume',async()=>{
+ const f=setup(), draft={...conf,name:'',max:undefined};
+ await f.api('save',draft);
+ const s=await f.api('state');
+ assert.equal(s.settings.name,'Daily Settlement');
+ assert.equal(s.settings.store,null);assert.equal(s.settings.max,'');assert.equal(s.capCeiling,'10000');
+ await f.api('test');await f.api('verify',{code:f.mail[0].textContent.split(' ')[2]+f.tg[0].text.match(/code: (\w+)/)[1]});
+ await f.tick();await f.hook({net_income_amount:'200000'});f.advance(86400000);await f.tick();
+ assert.equal((await f.api('state')).rows[0].status,'preview');
+ const start={confirm:'ENABLE LIVE PAYOUTS',rev:(await f.api('state')).rev};
+ for(const max of [undefined,'','0','-3','0.0000000000000000001','NaN','1e4','10000.000000000000000001','1000000']){
+  assert.equal((await f.api('start',{...start,max},400)).error,'limit');
+ }
+ assert.equal((await f.api('state')).start,null);assert.equal(f.calls.length,0);
+ await f.api('start',{...start,max:'10000'});
+ assert.equal((await f.api('state')).settings.max,'10000');
+ await f.api('pause');
+ const paused=await f.api('state');
+ await f.api('start',{...start,rev:paused.rev},400);
+ await f.api('save',{...draft,rev:paused.rev});
+ assert.equal((await f.api('state')).settings.max,'10000');
 });

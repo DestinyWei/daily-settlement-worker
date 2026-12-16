@@ -1,0 +1,27 @@
+{
+  "name": "daily-settlement-worker",
+  "private": true,
+  "version": "2.0.0",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "dev": "wrangler dev --test-scheduled",
+    "check": "wrangler deploy --dry-run --outdir dist",
+    "deploy": "wrangler deploy",
+    "build": "node build.mjs",
+    "pretest": "node build.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "4.92.0"
+  },
+  "cloudflare": {
+    "bindings": {
+      "ADMIN_KEY": {
+        "description": "Choose a **new random 32-character password** using a password manager. Save for sign-in. Do not enter payment credentials here. 请在此设置并保存独立随机管理密码，切勿填写支付密钥。"
+      },
+      "DB": {
+        "description": "A new private ledger will be created automatically. Keep the default. 保留默认值，自动创建独立账本。"
+      }
+    }
+  }
+}

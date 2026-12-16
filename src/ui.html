@@ -1,0 +1,162 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Daily Settlement</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f3;color:#153931;font:15px/1.56 system-ui,-apple-system,sans-serif}header,main,footer{width:min(970px,92%);margin:auto}header,.line,.brand,nav{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}header{padding:20px 0;margin-bottom:28px;border-bottom:1px solid #d6ded8}.brand{font-weight:730;letter-spacing:-.6px;font-size:19px}.logo{display:grid;place-items:center;background:#075848;color:white;width:36px;height:36px;border-radius:11px;font-size:24px}
+section{border-radius:18px;border:1px solid #dce4de;padding:24px;background:white;margin-bottom:18px}h1,h2,p{margin:0 0 12px}h1{font-size:30px;letter-spacing:-1px;line-height:1.25}h2{font-size:19px;letter-spacing:-.35px}p,small,footer{color:#566e64}footer{font-size:13px;padding:8px 0 36px}.tag{font-weight:700;font-size:12px;letter-spacing:.7px;color:#00654c;background:#daf3e8;border-radius:7px;padding:5px 9px;display:inline-block;margin-bottom:13px}
+button,input,select{font:inherit;border-radius:9px;padding:11px 13px;border:1px solid #cdd9d2;min-width:0;max-width:100%;background:white;color:inherit}input,select{display:block;margin-top:6px;width:100%;font-weight:400}button{cursor:pointer;background:#006950;color:white;border-color:#006950;font-weight:620}button.alt{background:#fff;color:#105b4a;border-color:#cdd9d2;font-size:14px;padding:8px 13px}button:disabled{opacity:.5;cursor:wait}button:hover{filter:brightness(.95)}
+label{display:block;font-weight:590;font-size:14px}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:17px 22px;margin:12px 0 22px}.grid>*{min-width:0}.login{max-width:475px;margin:9vh auto;padding:34px;box-shadow:0 18px 55px #2239290a}.login button{width:100%;margin-top:22px}.warn{background:#fff3da;color:#72490d;border-radius:11px;padding:14px;font-size:14px;margin:12px 0}.hero{background:#0c493d;color:white}.hero p,.hero small{color:#d4e6de}.hero h1{font-size:36px}.muted{font-size:13px;color:#597066}.box{background:#f1f6f3;border-radius:10px;padding:12px 15px;margin:10px 0;overflow-wrap:anywhere}code{font-size:13px;word-break:break-all}.item{padding:13px 0;border-top:1px solid #e1e7e2;overflow-wrap:anywhere}.item>*{max-width:100%}.item:first-of-type{border:0}.wide{grid-column:1/-1}summary{cursor:pointer;font-weight:640}details[open] summary{margin-bottom:14px}#toast:empty{display:none}#toast{position:fixed;z-index:2;bottom:20px;left:50%;transform:translateX(-50%);background:#102f29;color:white;padding:13px 20px;border-radius:10px;width:max-content;max-width:90%}a{color:#006950}#ack{width:auto;display:inline;margin-right:5px}
+@media(max-width:650px){.grid{grid-template-columns:1fr;gap:14px}section,.login{padding:18px}h1{font-size:25px}.hero h1{font-size:28px}header{margin-bottom:15px}.login{margin-top:6vh}.brand{font-size:17px}.logo{width:30px;height:30px}button{font-size:14px}}
+
+#config{max-width:730px;margin:24px auto}#bar{display:flex;gap:14px;margin:0 0 24px}#bar>div{flex:1;color:#657a71;border-top:3px solid #d3ded7;padding-top:11px;font-size:14px;font-weight:600}#bar .active{color:#00664f;border-color:#008569}#bar b{font-size:13px;display:inline-grid;place-items:center;min-width:24px;height:24px;border-radius:50%;background:#e4ebe7;margin-right:4px}#bar .active b{color:white;background:#00664f}#config section{padding:30px}#config h1{font-size:26px}#config .grid{margin-top:22px}.end{margin-top:24px;border-top:1px solid #e2e9e6;padding-top:20px}#checkResult:empty{display:none}#config summary{font-size:14px;color:#126650}#config .warn{margin-top:24px}section[hidden]{display:none}
+@media(max-width:590px){#bar{gap:5px}#bar>div{font-size:12px}#bar b{display:none}#config section{padding:19px}#config .end button{flex:1}}
+</style>
+<header><div class="brand"><div class="logo">↻</div>Daily Settlement</div><nav id="nav"></nav></header><main></main><footer></footer><div id="toast" role="status"></div>
+<script>
+let step=0;let key='',data=null,edit=false,zh=navigator.language.startsWith('zh'),timer;
+const $=s=>document.querySelector(s),t=(a,b)=>zh?a:b,esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const btn=(a,label,primary=false)=>'<button type="button" '+(primary?'':'class="alt"')+' data-action="'+a+'">'+label+'</button>';
+function toast(v){$('#toast').textContent=v;clearTimeout(timer);timer=setTimeout(()=>$('#toast').textContent='',6200)}
+async function api(name,body={}){
+ const r=await fetch('/api/'+name,{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify(body)});
+ const j=await r.json();if(r.status===401&&name!=='login'){key='';data=null;edit=false;render();throw Error(t('登录已过期，请重新登录','Session expired. Please sign in again.'))}if(!r.ok)throw Error(j.error||r.status);return j;
+}
+async function load(){data=await api('state');edit=false;render()}
+function field(id,title,value='',type='text',hint='',optional=false){
+ return '<label>'+title+'<input autocomplete="off" name="'+id+'" type="'+type+'" value="'+esc(value)+'" placeholder="'+esc(hint)+'" '+(optional?'':'required')+'></label>';
+}
+function select(id,title,opts,v){
+ return '<label>'+title+'<select name="'+id+'">'+opts.map(([x,y])=>'<option value="'+x+'" '+(String(x)===String(v)?'selected':'')+'>'+y+'</option>').join('')+'</select></label>';
+}
+const channels=()=>[['later',t('稍后设置 · 仅试算','Decide later · preview only')],['tg',t('仅 Telegram · 最省事','Telegram only · easiest')],['mail',t('仅邮件 · Brevo','Email only · Brevo')],['both',t('邮件链接 + Telegram 领取码','Email link + Telegram code')]];
+const stamp=ms=>ms?new Date(ms).toLocaleString():t('等待首次触发','Awaiting first run');
+function form(){
+ const c=data.settings||{chain:56,coin:'USDT',offset:-new Date().getTimezoneOffset(),time:'00:05',channel:'later'};
+ const sec=(id,title)=>field(id,title,'','password',data.settings?t('留空沿用原值','Blank keeps current value'):'',!!data.settings||!['key','secret'].includes(id));
+ const off=Array.from({length:105},(_,i)=>i*15-720).map(x=>[x,'UTC'+(x>=0?'+':'−')+String(Math.floor(Math.abs(x)/60)).padStart(2,'0')+':'+String(Math.abs(x)%60).padStart(2,'0')]);
+ return '<form id="config"><section><h1>'+t('连接一家店铺','Connect one store')+'</h1><p>'+t('按收到确认回调的日期汇总。首次保存后，店铺 ID、币种、网络和固定时差将锁定。','Totals use the date each confirmed callback arrives. Store ID, token, chain and fixed UTC offset lock on first save.')+'</p><div class="grid">'+
+ field('name',t('显示名称（选填）','Display name (optional)'),c.name,'text',t('默认使用店铺 ID','Defaults to store ID'),true)+field('store',t('出款店铺 ID','Payout store ID'),c.store)+
+ select('coin',t('币种','Token'),[['USDT','USDT'],['USDC','USDC']],c.coin)+select('chain',t('网络','Network'),[[56,'BNB Chain'],[1,'Ethereum'],[8453,'Base'],[42161,'Arbitrum'],[137,'Polygon'],[10,'Optimism']],c.chain)+
+ select('offset',t('固定时差，不切换夏令时','Fixed offset · no DST'),off,c.offset)+select('time',t('结算时间','Daily cutoff run'),Array.from({length:288},(_,i)=>{let z=String(Math.floor(i/12)).padStart(2,'0')+':'+String(i%12*5).padStart(2,'0');return [z,z]}),c.time)+
+ field('max',t('每日本金上限 · 超限暂停该批','Daily cap · hold excess batch'),c.max,'text','100')+'</div></section><section><h1>AllScale API</h1><p>'+t('请填写这家店的收款密钥。下一步会用 AllScale 的只读测试接口验证签名，不会创建链接或出款。','Enter your checkout credentials. The next step checks the signature with a read-only AllScale request. No funds move.')+'</p><div class="grid">'+sec('key','Checkout API Key')+sec('secret','Checkout API Secret')+'</div><details id="separate" '+(data.separate?'open':'')+'><summary>'+t('出款另有一组 API 密钥？','Separate payout credentials?')+'</summary><div class="grid">'+sec('payKey','Payout API Key · '+t('选填','optional'))+sec('paySecret','Payout API Secret · '+t('选填','optional'))+'</div></details><div id="checkResult" role="status"></div></section><section><h2>'+t('通知渠道','Notifications')+'</h2>'+select('channel',t('发送方式','Delivery'),channels(),c.channel)+
+ '<div id="tg"><p class="box">'+t('通过 @BotFather 创建专用机器人，先给它私发 /start。输入机器人令牌，点击下方按钮匹配私聊，核对收到测试码的账号。','Create a dedicated bot with @BotFather. Send it /start privately, enter its token, then detect your chat and confirm delivery.')+'</p><div class="grid">'+sec('bot','Telegram Bot Token')+field('chat','Private Chat ID',c.chat,'text','',true)+'</div>'+btn('detect',t('识别私聊 ID','Detect private chat'))+'</div>'+
+ '<div id="mail"><p class="box">'+t('需要 Brevo 交易邮件权限和已验证发件人。','Requires an approved Brevo transactional sender.')+'</p><div class="grid">'+sec('brevo','Brevo API Key')+field('from',t('已验证发件邮箱','Verified sender'),c.from,'email','',true)+field('to',t('收件邮箱','Recipient'),c.to,'email','',true)+'</div></div><p class="warn">'+t('单渠道只发送领取码。请收藏此管理页，用管理密钥登录打开链接。双渠道会将链接和领取码分开发送。','With one channel, only the code is sent. Bookmark this page and sign in for the link. With two channels the link and code are sent separately.')+'</p><div class="line"><button>'+t('保存并试算','Save in preview mode')+'</button>'+(edit?btn('refresh',t('取消','Cancel')):'')+'</div></section></form>';
+}
+function channel(){const v=$('[name=channel]').value;$('#tg').hidden=!['both','tg'].includes(v);$('#mail').hidden=!['both','mail'].includes(v);for(const n of ['tg','mail'])$('#'+n).querySelectorAll('input').forEach(i=>i.disabled=$('#'+n).hidden)}
+function wizard(){
+ const form=$('#config'),[store,apiPanel,notice]=form.querySelectorAll('section');
+ form.prepend(apiPanel);
+ const pages=[apiPanel,store,notice];
+ const info=$('#config .warn');
+ const draw=()=>{
+   const labels=[t('连接店铺','Connect'),t('日结规则','Schedule'),t('接收通知','Delivery')];
+   const bar=$('#bar');
+   bar.innerHTML=labels.map((v,i)=>'<div class="'+(i<=step?'active':'')+'"><b>'+ (i<step?'✓':i+1)+'</b> '+v+'</div>').join('');
+   pages.forEach((page,i)=>page.hidden=i!==step);
+   if(step===2&&$('[name=channel]').value==='later'){
+    info.textContent=t('先在网页核对日结金额。启用真实出款前需要添加并验证一个通知渠道。','Review daily totals in the dashboard. Add and verify delivery before live payouts.');
+   }else info.textContent=t('单渠道仅发送领取码，请登录本页打开链接。若启用双渠道，邮件发链接，Telegram 发领取码。','One channel sends the code only. Sign in here to open the link. With two, the email carries the link and Telegram carries the code.');
+ };
+ form.insertAdjacentHTML('afterbegin','<div id="bar"></div>');
+ apiPanel.insertAdjacentHTML('beforeend','<div class="line end">'+(edit?btn('refresh',t('取消','Cancel')):'<small>'+t('只在你自己的 Worker 中填写密钥','Only enter keys on your own Worker')+'</small>')+btn('next',t('验证并继续 →','Verify & continue →'),true)+'</div>');
+ store.insertAdjacentHTML('beforeend','<div class="line end">'+btn('back',t('上一步','Back'))+btn('next',t('下一步 →','Continue →'),true)+'</div>');
+ notice.querySelector('.line').insertAdjacentHTML('afterbegin',btn('back',t('上一步','Back')));
+ form.querySelector('[name=channel]').addEventListener('change',draw);
+ form.noValidate=true;
+ form.onsubmit=ev=>{if(step!==2){ev.preventDefault();ev.stopPropagation();pages[step].querySelector('[data-action=next]').click()}};
+ draw();
+ return draw;
+}
+let drawStep;
+function checks(d){
+ const ok=d.tick&&d.now-d.tick<1200000;
+ const status=(yes,txt)=>'<div class="item">'+(yes?'✓ ':'○ ')+txt+'</div>';
+ return '<section><h2>'+t('上线前检查','Before going live')+'</h2>'+
+ status(true,t('D1 数据库已连接','D1 connected'))+
+ status(ok,ok?t('定时任务正在运行','Scheduler active'):t('等待定时任务首次执行，约 5–15 分钟后刷新','Waiting for the scheduler. Refresh in 5–15 minutes.'))+
+ status(d.hasReceipt,d.hasReceipt?t('已收到有效入账','Verified checkout received'):t('请登记下方回调地址，等待首笔有效入账','Register the two URLs below and wait for a valid receipt.'))+
+ status(d.verified,d.verified?t('已验证通知渠道','Delivery verified'):t('通知渠道待验证','Verify a delivery channel'))+'</section>';
+}
+function dashboard(){
+ const d=data,c=d.settings,live=!!d.start;
+ const cb=type=>'<div class="box line"><code>'+esc(location.origin)+'/hooks/'+type+'</code>'+btn('copy:'+type,t('复制','Copy'))+'</div>';
+ const issue=k=>({volume:t('超过 500 笔，金额未计算','Over 500 records · total withheld'),asset:t('网络或币种不匹配','Network or token mismatch'),limit:t('高于日限额','Over daily cap'),precision:t('精度异常','Invalid precision'),net:t('净额缺失或异常','Missing or invalid net credit'),status:t('未确认状态','Unconfirmed payment')})[k]||k;
+ const state={claimed:t('已领取','Claimed'),cancelled:t('已取消，核账','Cancelled · review'),expired:t('已过期，核账','Expired · review'),empty:t('无入账','Empty'),review:t('需人工核账','Review required'),queued:t('提交中','Queued'),ready:t('待领取','Ready'),preview:t('仅试算','Preview')};
+ return '<section class="hero"><div class="line"><span class="tag">'+(live?t('正式 · 起始日 ','LIVE FROM ')+d.start:t('试算中 · 不出款','PREVIEW · NO PAYOUT'))+'</span>'+btn('refresh',t('刷新','Refresh'))+'</div><p>'+esc(c.name)+' · '+d.today+' · '+t('今日已记录净额','Net receipts so far')+'</p><h1>'+(d.current.issue==='volume'?'—':d.current.total)+' '+c.coin+'</h1><small>'+d.current.qty+' '+t('笔回调','callbacks')+' · Chain '+c.chain+' · '+c.time+' · UTC'+(c.offset>=0?'+':'')+c.offset/60+' · '+t('上限 ','Cap ')+esc(c.max)+'</small>'+(d.current.issue?'<div class="warn">'+t('今日批次将暂停，请检查 ','Batch will be held · ')+esc(issue(d.current.issue))+'</div>':'')+'</section>'+
+ (!live?checks(d):'')+
+ (d.gaps.length?'<p class="warn">'+t('未自动处理，请人工对账 ','Missed days, reconcile manually ')+d.gaps.join(', ')+'</p>':'')+
+ (d.pending.length?'<section><h2>'+t('待领取','Ready to claim')+'</h2>'+d.pending.map(b=>'<div class="line item"><b>'+b.day+' · '+b.amount+' '+c.coin+'</b><nav>'+btn('resend:'+b.day,t('重发提醒','Resend'))+btn('open:'+b.day,t('打开领取页','Open claim'),true)+'</nav></div>').join('')+'</section>':'')+
+ '<section><div class="line"><h2>'+t('连接检查','Connection checks')+'</h2>'+(live?btn('pause',t('暂停自动出款','Pause payouts')):btn('edit',t('修改配置','Edit setup')))+'</div><div class="item"><b>'+t('定时任务','Scheduler')+'</b> · '+stamp(d.tick)+'</div><div class="item"><div class="line"><b>'+channels().find(q=>q[0]===c.channel)[1]+(d.verified?' ✓':'')+'</b>'+(c.channel==='later'?btn('delivery',t('设置通知','Add delivery')):btn('test',t('发送测试码','Send test code')))+'</div>'+
+ (!d.verified&&c.channel!=='later'?'<form id="verify"><div class="grid">'+field('code',c.channel==='both'?t('依次拼接邮件和 Telegram 测试码','Email code followed by Telegram code'):t('10 分钟内输入测试码','Test code · valid 10 min'))+'<div style="align-self:end"><button>'+t('验证通知','Verify delivery')+'</button></div></div></form>':'')+'</div><details '+(d.events.length?'':'open')+'><summary>'+t('回调地址 · 最近入账','Webhook addresses · recent receipts')+'</summary><p>'+t('在 AllScale 配置以下两个不同的回调。商户已有收款回调时请先确认可以并行接收，切勿覆盖。','Register both URLs in AllScale. Do not overwrite an existing checkout integration.')+'</p>Checkout webhook'+cb('checkout')+'Claim Link webhook'+cb('claim')+btn('handoff',t('复制给 AllScale 的配置说明','Copy setup request for AllScale'))+d.events.map(a=>'<div class="item line"><small>'+stamp(a.at)+'</small><b>'+esc(a.issue||a.amount+' '+c.coin)+'</b></div>').join('')+'</details></section>'+
+ '<section><h2>'+t('近 31 个批次','Last 31 batches')+'</h2>'+(d.rows.map(b=>'<div class="item"><div class="line"><small>'+b.day+'</small><b>'+(b.detail==='volume'?'—':b.amount)+' '+c.coin+' · '+(b.qty>500?'500+':b.qty)+'</b><span>'+state[b.status]+'</span>'+btn('ledger:'+b.day,t('对账 CSV','CSV'))+'</div><small>'+esc(issue(b.detail)||b.tx)+'</small>'+(b.notice<0?'<p class="warn">'+t('通知失败 ','Notification failed ')+btn('resend:'+b.day,t('重发','Retry'))+'</p>':'')+'</div>').join('')||'<p>'+t('首次日结后将在这里显示试算结果。','The first daily run will appear here.')+'</p>')+'</section>'+
+ (!live?'<section><details><summary>'+t('启用正式出款','Enable live payouts')+'</summary><p class="warn">'+t('仅在通知验证成功、定时任务正常且收到真实有效入账回调后启用。请先核对试算金额、生产权限、手续费、授权及收款地址规则。创建链接即划出资金，收款地址不锁定。','Requires verified notifications, a recent scheduler run and a valid receipt. Check totals, production access, fees and authorization. Creating a link moves funds. The recipient wallet is not locked.')+'</p><form id="arm"><label><input id="ack" type="checkbox" required>'+t('商户已同意人工填址，已核实生产权限和费率。','The merchant accepts manual wallet entry. Permissions and rates are verified.')+'</label><br>'+field('confirm',t('从明天的入账开始。键入','Start with tomorrow’s receipts. Type')+' ENABLE LIVE PAYOUTS')+'<br><button>'+t('启用真实资金操作','Enable live funds movement')+'</button></form></details></section>':'');
+}
+function render(){
+ document.documentElement.lang=zh?'zh-CN':'en';
+ $('#nav').innerHTML=btn('lang',t('English','中文'))+(data?btn('logout',t('退出','Sign out')):'');
+ $('footer').textContent=t('仅限授权操作人使用。暂停只阻止后续创建，无法撤回在途资金。','For authorized operators only. Pausing stops future creation. It cannot recall funds already in flight.');
+ $('main').innerHTML=!data?'<section class="login"><span class="tag">'+t('运营入口','OPERATOR ACCESS')+'</span><h1>'+t('每日结算助手','Daily settlement')+'</h1><p>'+t('请使用部署时在 Cloudflare 填写的 ADMIN_KEY 登录。','Use the ADMIN_KEY you saved on the Cloudflare deployment screen.')+'</p><form id="login">'+field('pass',t('管理密码','Admin password'),'','password')+'<button>'+t('继续','Continue')+' →</button></form></section>':edit||data.setup?form():dashboard();
+ if($('#config')){$('[name=channel]').onchange=channel;channel();drawStep=wizard()}
+}
+const errors={admin_setup:['请在 Cloudflare 部署页填写 ADMIN_KEY，使用 32 位随机密码。','Set ADMIN_KEY to a random 32-character password in Cloudflare.'],keys:['请检查 API Key 与 Secret 是否成对填写','Enter both the API Key and Secret.'],limit:['请输入大于 0、不超过 10000 的本金上限','Enter a cap above 0 and up to 10000.'],amount:['请输入普通十进制金额','Use decimal amounts.'],keys_locked:['请保留原店铺密钥标识，更换前须迁移账本','API key IDs locked. Migrate the ledger to change stores.'],access:['密钥不正确','Incorrect key'],service:['服务异常，请检查 D1 和管理密钥','Check D1 and the admin key'],preflight:['需要验证通知、定时心跳、有效入账及启用确认词','Check verification, scheduler, receipt and confirmation phrase'],pending:['有在途或待领批次，请先核账','Resolve pending batches first'],ledger_locked:['店铺、链、币种、时差已锁定','Ledger identity is locked'],delivery:['发送失败，请检查渠道权限和地址','Delivery failed. Check provider and recipient.'],code:['测试码无效或过期','Invalid or expired test code'],wait:['请稍后重试','Please retry later'],chat:['请重新私发 /start 并检查机器人令牌','Send /start privately again and check the bot token.']};
+async function task(fn){
+ const b=[...document.querySelectorAll('button')];b.forEach(i=>i.disabled=true);
+ try{await fn()}catch(e){toast(errors[e.message]?t(...errors[e.message]):t('请检查 ','Check ')+e.message)}finally{b.forEach(i=>i.disabled=false)}
+}
+let expire;
+function touch(){clearTimeout(expire);expire=setTimeout(()=>{if(key){key='';data=null;edit=false;render();toast(t('已自动退出','Session closed'))}},900000)}
+for(const event of ['click','input','keydown'])document.addEventListener(event,touch);
+window.addEventListener('pagehide',()=>{key='';data=null;edit=false;render()});
+document.addEventListener('submit',ev=>{
+ ev.preventDefault();const f=ev.target,x=Object.fromEntries(new FormData(f));
+ task(async()=>{
+  if(f.id==='login'){
+   const j=await api('login',{password:x.pass.trim()});key=j.token;step=0;f.reset();touch();await load();return
+  }
+  if(f.id==='config'){if(step!==2)return;if(!x.name?.trim())x.name=x.store}
+  x.rev=data.rev;
+  await api(({arm:'start',config:'save',verify:'verify'})[f.id],x);await load();window.scrollTo(0,0);toast(t('已更新','Updated'));
+ });
+});
+document.addEventListener('click',ev=>{
+ const b=ev.target.closest('[data-action]');if(!b)return;
+ const [a,v]=b.dataset.action.split(':');
+ task(async()=>{
+ if(a==='lang'){zh=!zh;let vals=$('#config')?new FormData($('#config')):null;render();if(vals){for(let [k,z] of vals)$('#config').elements[k].value=z;channel();drawStep()}return}
+ if(a==='logout'){key='';data=null;edit=false;render();return}
+ if(a==='edit'||a==='delivery'){edit=true;step=a==='delivery'?2:0;render();if(step===2){$('[name=channel]').value='tg';channel();drawStep()}window.scrollTo(0,0);return}
+ if(a==='handoff'){
+   const body='Please configure these two signed webhook destinations for payout store '+data.settings.store+'. Please confirm that existing merchant callbacks will remain intact before making any changes.\nCheckout webhook: '+location.origin+'/hooks/checkout\nClaim Link webhook: '+location.origin+'/hooks/claim\nPlease confirm live auto-payout access, egress restrictions and payout fees.';
+   await navigator.clipboard.writeText(body);toast(t('已复制英文说明，不含密钥','Copied. No credentials included.'));return
+ }
+ if(a==='back'){step=Math.max(0,step-1);drawStep();return}
+ if(a==='next'){
+   const f=$('#config'),panel=b.closest('section');
+   for(const el of panel.querySelectorAll('input,select'))if(!el.reportValidity())return;
+   const vals=Object.fromEntries(new FormData(f));
+   if(step===0){
+    const status=$('#checkResult');status.className='box';status.textContent=t('正在验证签名…','Checking signatures…');
+    const params=Object.fromEntries(['key','secret','payKey','paySecret'].map(k=>[k,vals[k]]));
+    let result;
+    try{result=await api('check',params)}catch(err){status.textContent='';throw err}
+    const failed=Object.entries(result).filter(([k,v])=>v&&v!=='ok');
+    if(failed.length){status.className='warn';status.textContent=failed.map(([k,v])=>k+' · '+v+' '+(['20001','20002'].includes(v)?t('请核对 Key 与 Secret','Check your key and secret'):v==='30001'?t('请向平台核实出口 IP 限制','Check IP permissions with AllScale'):t('未通过验证，请检查权限和网络','Could not verify. Check scope and network.'))).join(' / ');return}
+    status.textContent=t('签名已验证','Signature verified');
+   }
+   if(step===1&&(!/^(0|[1-9]\d*)(\.\d{1,18})?$/.test(vals.max)||Number(vals.max)<=0||Number(vals.max)>10000))throw Error('limit');
+   step=Math.min(2,step+1);drawStep();window.scrollTo(0,0);return
+ }
+ if(a==='detect'){$('[name=chat]').value=(await api('detect',{bot:$('[name=bot]').value.trim()})).chat;return}
+ if(a==='ledger'){
+  const {items}=await api('ledger',{day:v});
+  if(items.length>500){toast(t('超过 500 条，请通过 D1 导出核账','Use D1 export for more than 500 receipts'));return}
+  const csv=['receipt_day,received_utc,transaction_id,net_income,token,chain_id,exception',...items.map(r=>[v,new Date(r.at).toISOString(),/^[=+@-]/.test(r.tx)?"'"+r.tx:r.tx,r.issue?'':r.amount,r.issue?'':data.settings.coin,r.issue?'':data.settings.chain,r.issue].join(','))].join('\r\n');
+  const link=document.createElement('a');link.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));link.download='settlement-'+v+'.csv';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),5000);return
+ }
+ if(a==='copy'){await navigator.clipboard.writeText(location.origin+'/hooks/'+v);toast(t('已复制','Copied'));return}
+ if(a==='test'){await api('test');toast(t('已发送测试码','Code sent'));return}
+ if(a==='open'){if(confirm(t('请核对完整地址、网络与金额。继续前往 AllScale？','Verify the full wallet, network and amount. Continue to AllScale?')))location.assign((await api('open',{day:v})).url);return}
+ if(a==='pause'||a==='resend'){await api(a,{day:v});toast(t('已更新','Updated'))}
+ await load();
+ });
+});
+render();
+</script></html>

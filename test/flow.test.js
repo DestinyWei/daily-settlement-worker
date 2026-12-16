@@ -282,3 +282,87 @@ test('changing sender between test and verification invalidates challenge; live 
  delete g.e.EMAIL;await g.tick();assert.equal(g.calls.length,0);
  assert.equal((await g.api('state')).verified,0);
 });
+const gmailConfig={...conf,channel:'gmail',gmail:'operator@example.org',gmailPassword:'abcd efgh ijkl mnop'};
+function simulatedGmail(f,fail=''){
+ delete f.e.EMAIL;delete f.e.MAIL_FROM;
+ const messages=[];
+ f.e.gmailConnect=(target,options)=>{
+  assert.deepEqual(target,{hostname:'smtp.gmail.com',port:465});
+  assert.deepEqual(options,{secureTransport:'on'});
+  let ctrl,stage=0;
+  const push=line=>ctrl.enqueue(new TextEncoder().encode(line+'\r\n'));
+  const readable=new ReadableStream({start(x){ctrl=x;push('220 smtp.gmail.com mock')}});
+  const writable=new WritableStream({write(chunk){
+   const line=new TextDecoder().decode(chunk);
+   if(line.startsWith('QUIT'))return;
+   if(stage===0){
+    assert.match(line,/^EHLO /);ctrl.enqueue(new TextEncoder().encode('250-mock\r\n250-AU'));push('TH LOGIN PLAIN\r\n250 OK');
+   }else if(stage===1){
+    assert(line.startsWith('AUTH PLAIN '));
+    assert(atob(line.slice(11).trim())==='\0operator@example.org\0abcdefghijklmnop');
+    push(fail==='auth'?'535 invalid password':'235 OK');
+   }else if(stage===2){
+    assert.equal(line,'MAIL FROM:<operator@example.org>\r\n');push('250 OK');
+   }else if(stage===3){
+    assert.match(line,/^RCPT TO:<[a-z]+@example.org>\r\n$/);push(fail==='busy'?'421 busy':'250 OK');
+   }else if(stage===4){
+    assert.equal(line,'DATA\r\n');push('354 Ready');
+   }else{
+    assert(line.endsWith('\r\n.\r\n'));
+    const [headers,encoded]=line.split('\r\n\r\n');
+    messages.push({headers,body:Buffer.from(encoded.split('\r\n.')[0],'base64').toString('utf8')});push('250 Queued');
+   }
+   stage++;
+  }});
+  return {opened:Promise.resolve(),closed:Promise.resolve(),readable,writable,async close(){ctrl.close()}};
+ };
+ return messages;
+}
+test('Gmail self-delivery, signed scheduled receipt and encrypted credential storage',async()=>{
+ const f=setup(),messages=simulatedGmail(f);
+ await f.api('save',gmailConfig);
+ assert.equal(messages.length,0);
+ let s=await f.api('state');
+ assert.equal(s.settings.to,gmailConfig.gmail);
+ assert(!('gmailPassword' in s.settings));
+ assert(!JSON.stringify(f.e.DB.db.prepare('SELECT * FROM settings').get()).includes('abcdefghijklmnop'));
+ await f.api('test');assert.equal(messages.length,1);
+ assert(messages[0].headers.includes('To: <operator@example.org>'));
+ const code=messages[0].body.split(' ')[2];
+ await f.api('verify',{code});
+ s=await f.api('state');assert.equal(s.verified,1);
+ await f.tick();await f.hook();await f.api('start',{max:'100',confirm:'ENABLE LIVE PAYOUTS',rev:s.rev});
+ f.advance(86400000);await f.tick();await f.hook();f.advance(86400000);await f.tick();
+ assert.equal(f.calls.length,1);
+ assert(messages.at(-1).body.includes(f.calls[0].claim_code));
+ assert(!messages.at(-1).body.includes('fake-demo-url'));
+ assert(!JSON.stringify(messages).includes('abcdefghijklmnop'));
+ assert(!JSON.stringify(await f.api('state')).includes('abcdefghijklmnop'));
+});
+test('Gmail alternate address, validation, blank edits, switching accounts and dropping credentials',async()=>{
+ const f=setup(),messages=simulatedGmail(f);
+ for(const bad of [{gmailPassword:'short'},{gmail:'bad'},{gmailTo:'a@example.org\r\nBcc:other@test.org'},{gmailTo:'a@example.org,b@example.org'}]){
+  await f.api('save',{...gmailConfig,...bad},400);
+ }
+ await f.api('save',{...gmailConfig,gmailTo:'other@example.org'});
+ await f.api('test');assert(messages[0].headers.includes('To: <other@example.org>'));
+ await f.api('verify',{code:messages[0].body.split(' ')[2]});
+ const s=await f.api('state'),edit={...gmailConfig,rev:s.rev,gmailPassword:''};
+ await f.api('save',{...edit,gmail:'new@example.org'},400);
+ await f.api('save',edit);assert.equal((await f.api('state')).verified,0);
+ f.advance(32000);await f.api('test');assert.equal(messages.length,2);
+ assert(messages[1].headers.includes('To: <operator@example.org>'));
+ await f.api('save',{...conf,channel:'later',rev:(await f.api('state')).rev});
+ assert.equal((await f.api('state')).settings.gmail,undefined);
+ await f.api('save',{...edit,rev:(await f.api('state')).rev},400);
+});
+test('Gmail failure never verifies or falls back to another channel',async()=>{
+ for(const issue of ['auth','busy']){
+  const f=setup(),m=simulatedGmail(f,issue);
+  await f.api('save',gmailConfig);
+  const result=await f.api('test',{},502);
+  assert.deepEqual(result,{error:'gmail_'+issue});
+  assert.equal(m.length+f.mail.length+f.tg.length+f.calls.length,0);
+  assert.equal((await f.api('state')).verified,0);
+ }
+});

@@ -63,13 +63,14 @@ async function matchStore(e,c,value){
  must(await payoutStore(e,c)===value,'claim',409);
 }
 const email=x=>typeof x==='string'&&x.length<=254&&/^[A-Za-z0-9_+%-]+(?:\.[A-Za-z0-9_+%-]+)*@(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[A-Za-z]{2,63}$/.test(x)&&x.split('@')[0].length<=64;
+import {sendGmail} from './gmail.js';
 const usesMail=c=>['mail','both'].includes(c.channel);
 function sender(e){
  const address=String(e.MAIL_FROM||'').trim();
  return email(address)&&!/@(gmail\.com|googlemail\.com|(?:[\w.-]+\.)?workers\.dev)$/i.test(address)?address:'';
 }
 const mailSetup=e=>!e.EMAIL?.send?'mail_binding':!sender(e)?'mail_sender':'';
-const deliveryOK=(e,c,s)=>!!s.verified&&(!usesMail(c)||(!mailSetup(e)&&c.mailSender===sender(e)));
+const deliveryOK=(e,c,s)=>!!s.verified&&(c.channel!=='gmail'||(!!e.gmailConnect&&c.mailSender===c.gmail))&&(!usesMail(c)||(!mailSetup(e)&&c.mailSender===sender(e)));
 function validate(x,old){
  let c={};
  for(let k of ['name','coin','time','key','secret','payKey','paySecret','to','bot','chat','channel']){
@@ -85,8 +86,16 @@ function validate(x,old){
  must(/^([01]\d|2[0-3]):[0-5][05]$/.test(c.time)&&Number.isInteger(c.offset)&&c.offset>=-720&&c.offset<=840&&c.offset%15===0,'time');
  c.max=old?.max||''; // Preview never grants a payout limit.
  must(c.key&&c.secret&&!!c.payKey===!!c.paySecret,'keys');
- must(['later','mail','tg','both'].includes(c.channel),'channel');
- if(usesMail(c))must(email(c.to),'email');
+ must(['later','gmail','mail','tg','both'].includes(c.channel),'channel');
+ if(c.channel==='gmail'){
+  c.gmail=String(x.gmail||'').trim().toLowerCase();
+  must(email(c.gmail),'email');
+  const pass=String(x.gmailPassword||'').replace(/ /g,'');
+  c.gmailPassword=pass||(old?.channel==='gmail'&&old.gmail===c.gmail?old.gmailPassword:'');
+  must(/^[a-zA-Z0-9]{16}$/.test(c.gmailPassword),'gmail_password');
+  c.to=String(x.gmailTo||'').trim()||c.gmail;
+  must(email(c.to),'email');
+ }else if(usesMail(c))must(email(c.to),'email');
  else c.to='';
  if(['tg','both'].includes(c.channel))must(/^\d+:[\w-]{15,}$/.test(c.bot)&&/^[1-9]\d{2,18}$/.test(c.chat),'telegram');
  else c.bot=c.chat='';
@@ -119,6 +128,7 @@ async function sendMail(e,c,subject,text){
 }
 async function notify(e,c,subject,main,second=main){
  const tasks=[];
+ if(c.channel==='gmail')tasks.push(sendGmail(e.gmailConnect,c,subject,main));
  if(usesMail(c))tasks.push(sendMail(e,c,subject,main));
  if(['tg','both'].includes(c.channel))tasks.push(post('https://api.telegram.org/bot'+c.bot+'/sendMessage',JSON.stringify({
   chat_id:c.chat,text:c.name+' | '+subject+'\n'+second,protect_content:true,link_preview_options:{is_disabled:true}
@@ -271,7 +281,7 @@ function paired(e,origin){
  must(v==='v3'&&host&&id&&pk&&seed&&!extra&&/^[\w-]{43}$/.test(seed)&&raw.length<4096,'binding',503);
  const site=dec.decode(unurl(host));
  must(!origin||site===origin,'origin',403);
- return {DB:e.DB,EMAIL:e.EMAIL,MAIL_FROM:e.MAIL_FROM,ADMIN_KEY:legacy(e.ADMIN_KEY)?e.ADMIN_KEY:seed,owner:{site,id,pk},sessionKey:raw};
+ return {DB:e.DB,gmailConnect:e.gmailConnect,EMAIL:e.EMAIL,MAIL_FROM:e.MAIL_FROM,ADMIN_KEY:legacy(e.ADMIN_KEY)?e.ADMIN_KEY:seed,owner:{site,id,pk},sessionKey:raw};
 }
 async function issueSession(e,origin,now){
  const expiry=now+900000;
@@ -361,7 +371,7 @@ async function admin(r,e,now){
  if(path==='/api/state'){
   const mailIssue=mailSetup(e);
   if(!s)return {setup:true,mailIssue};
-  const {key,secret,payKey,paySecret,brevo,from,mailSender,bot,...safe}=c;
+  const {key,secret,payKey,paySecret,brevo,from,mailSender,gmailPassword,bot,...safe}=c;
   safe.store=await payoutStore(e,c);
   return {settings:safe,mailIssue,capCeiling:CAP_CEILING,separate:!!payKey,hasReceipt:!!await one(e,"SELECT 1 FROM events WHERE issue='' LIMIT 1"),start:s.start,verified:deliveryOK(e,c,s)?1:0,tick:s.tick,rev:s.rev,now,
    current:await aggregate(e,day(c,now)),today:day(c,now),
@@ -398,7 +408,7 @@ async function admin(r,e,now){
   if(usesMail(c))must(!mailSetup(e),mailSetup(e),409);
   const digest=await hash(String(x.code).toLowerCase().replace(/\s/g,'')+e.ADMIN_KEY+(usesMail(c)?'|mail:'+sender(e):''));
   const {brevo,from,...verified}=c;
-  verified.mailSender=usesMail(c)?sender(e):'';
+  verified.mailSender=c.channel==='gmail'?c.gmail:usesMail(c)?sender(e):'';
   const vault=await seal(e,verified,'settings');
   const ok=await run(e,'UPDATE settings SET verified=1,vault=?,challenge=NULL,rev=rev+1 WHERE id=1 AND rev=? AND challenge=? AND expires>? AND tries<5',vault,s.rev,digest,now);
   if(!ok.meta.changes){await run(e,'UPDATE settings SET tries=tries+1 WHERE id=1');must(false,'code')}
@@ -445,9 +455,11 @@ async function handle(r,e,now=Date.now()){
   return Response.json({error:err.safe||'service'},{status:err.status||503,headers:secure});
  }
 }
-export default {
- fetch(r,e){return handle(r,e)},
- async scheduled(ctrl,e){const owner=paired(e);if(owner)await tick(owner,Date.now())}
-};
+export function makeWorker(gmailConnect){
+ return {
+  fetch(r,e){return handle(r,{...e,gmailConnect})},
+  async scheduled(ctrl,e){const owner=paired({...e,gmailConnect});if(owner)await tick(owner,Date.now())}
+ };
+}
 
 export {handle,tick,day,units,show};
